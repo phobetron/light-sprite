@@ -1,3 +1,4 @@
+import { boxObstacle } from '../support/unit/boxObstacle';
 import { describe, expect, it } from '@rstest/core';
 import { createMovement } from '../../src/movement';
 import type { MovementBounds, MovementController, MovementOptions } from '../../src/movement';
@@ -10,7 +11,7 @@ const cube: MovementBounds = { shape: 'cube', center: [0, 0, 0], size: [12, 12, 
 const enclosure = { center: [0, 0, 0] as Vec3, radius: 0.2 };
 const difference = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 function movement(input: Partial<MovementOptions> = {}, obstacles: readonly Bounds3[] = [], origin: Vec3 = [0, 0, 0]): MovementController {
-  return createMovement({ bounds: cube, ...input }, enclosure, origin, obstacles);
+  return createMovement({ bounds: cube, ...input }, enclosure, origin, obstacles.map(boxObstacle));
 }
 function safe(controller: MovementController, bounds: MovementBounds, obstacles: readonly Bounds3[]): void {
   const { center, radius, clearance } = controller.sphere;
@@ -22,8 +23,8 @@ function safe(controller: MovementController, bounds: MovementBounds, obstacles:
 
 describe('movement safety and curve continuity', () => {
   it('plans identical safe motion when a far obstacle accompanies a nearby box', () => {
-    const near: Bounds3 = { min: [2, 2, 2], max: [3, 3, 3] };
-    const far: Bounds3 = { min: [1e15, 1e15, 1e15], max: [1e15 + 1, 1e15 + 1, 1e15 + 1] };
+    const near = boxObstacle({ min: [2, 2, 2], max: [3, 3, 3] });
+    const far = boxObstacle({ min: [1e15, 1e15, 1e15], max: [1e15 + 1, 1e15 + 1, 1e15 + 1] });
     const a = movement({}, [near]), b = movement({}, [near, far]);
     expect(b.plan).toEqual(a.plan);
     for (let frame = 0; frame < 1000; frame++) {
@@ -88,7 +89,7 @@ describe('movement safety and curve continuity', () => {
   });
 
   it('verifies continuous straight portions, including travel near an obstacle corner', () => {
-    const obstacle: Bounds3 = { min: [0, 0, -2], max: [2, 2, 2] };
+    const obstacle = boxObstacle({ min: [0, 0, -2], max: [2, 2, 2] });
     const controller = movement({ seed: 41, speed: 2, distance: 8 }, [obstacle], [-0.18, -0.18, 0]);
     let previous = controller.position;
     for (let frame = 0; frame < 5000; frame++) {
@@ -97,7 +98,7 @@ describe('movement safety and curve continuity', () => {
       const delta = difference(next, previous), length = Math.hypot(...delta);
       if (length > 0) {
         const direction: Vec3 = delta.map(value => value / length) as unknown as Vec3;
-        // Verify each tiny chord against the analytic rounded box.
+        // Verify each tiny chord against the triangulated box.
         expect(firstObstacleDistance(previous, direction, length, obstacle, 1.2 * enclosure.radius)).toBe(length);
         for (const fraction of [0.2, 0.4, 0.6, 0.8]) {
           const point: Vec3 = previous.map((value, i) => value + delta[i] * fraction) as unknown as Vec3;
@@ -110,7 +111,7 @@ describe('movement safety and curve continuity', () => {
   });
 
   it('certifies full curves, braking reserves, speed and arc length through many mixed joins', () => {
-    const obstacles: Bounds3[] = [{ min: [0, 0, -2], max: [2, 2, 2] }];
+    const obstacles = [boxObstacle({ min: [0, 0, -2], max: [2, 2, 2] })];
     const controller = movement({ seed: 9, distance: 0.7 }, obstacles, [-0.5, -0.5, 0]);
     const pad = movementPadding(cube, enclosure.radius), domain = prepareDomain(cube, enclosure.radius, pad);
     let stops = 0, passes = 0, bends = 0;
@@ -205,7 +206,7 @@ describe('movement clocks and configuration', () => {
     a.update(0.2);
     b.update(0.2);
     const plan = a.plan;
-    a.setObstacles([{ min: [20, 20, 20], max: [21, 21, 21] }]);
+    a.setObstacles([boxObstacle({ min: [20, 20, 20], max: [21, 21, 21] })]);
     expect(a.plan).toEqual(plan);
     for (let frame = 0; frame < 2000; frame++) { a.update(0.02); b.update(0.02); expect(a.position).toEqual(b.position); }
   });
@@ -269,7 +270,7 @@ describe('movement clocks and configuration', () => {
     expect(() => a.setOptions({ bounds: { shape: 'sphere', center: [10, 0, 0], radius: 1 } })).toThrow();
     expect(() => a.setOptions({ speed: Number.MIN_VALUE })).toThrow();
     expect(() => a.setPosition([6, 0, 0])).toThrow();
-    expect(() => a.setObstacles([{ min: [-1, -1, -1], max: [1, 1, 1] }])).toThrow();
+    expect(() => a.setObstacles([boxObstacle({ min: [-1, -1, -1], max: [1, 1, 1] })])).toThrow();
     expect(() => a.update(NaN)).toThrow();
     expect(() => a.update(-1)).toThrow();
     expect(a.position).toEqual(position);
@@ -358,7 +359,7 @@ describe('movement precision and transactional setters', () => {
       return walls;
     }
     for (const setter of ['options', 'position', 'obstacles'] as const) {
-      const field = setter === 'position' ? pocket([4, 4, 4]) : [];
+      const field = setter === 'position' ? pocket([4, 4, 4]).map(boxObstacle) : [];
       const controller = createMovement({ bounds, distance: 4 }, local, origin, field);
       const twin = createMovement({ bounds, distance: 4 }, local, origin, field);
       controller.update(0.1);
@@ -367,7 +368,7 @@ describe('movement precision and transactional setters', () => {
       const reject = () => {
         if (setter === 'options') controller.setOptions({ bounds: { shape: 'cube', center: currentCenter, size: [0.40000200001, 0.40000200001, 0.40000200001] }, seed: 123 });
         if (setter === 'position') controller.setPosition([-1e6 + 4, -1e6 + 4, -1e6 + 4]);
-        if (setter === 'obstacles') controller.setObstacles(pocket(currentCenter));
+        if (setter === 'obstacles') controller.setObstacles(pocket(currentCenter).map(boxObstacle));
       };
       expect(reject).toThrow(/precision/);
       expect(controller.options).toEqual(twin.options);

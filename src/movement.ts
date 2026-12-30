@@ -1,7 +1,8 @@
 import { assertVec3 } from './math';
-import { distanceToBounds, firstObstacleDistance, movementPadding, normalizeMovementBounds, pointInDomain, prepareDomain, rayDomainDistance } from './movementGeometry';
+import { clearsObstacle, firstObstacleDistance, movementPadding, normalizeMovementBounds, pointInDomain, prepareDomain, rayDomainDistance } from './movementGeometry';
 import type { MovementBounds, MovementDomain } from './movementGeometry';
-import type { Bounds3, Vec3 } from './types';
+import type { TriangleMesh } from './triangleMesh';
+import type { Vec3 } from './types';
 import { createMovementCurve, createMovementCurveEvaluator, movementCurveVelocity, movementCurveSpeedBound, certifyMovementCurve, remainingMovementCurve, type MovementCurve } from './movementCurve';
 
 export type { MovementBounds } from './movementGeometry';
@@ -40,7 +41,7 @@ export interface MovementController {
   update(deltaSeconds: number): void;
   setPosition(origin: Vec3): void;
   setOptions(input: boolean | Partial<MovementOptions>): void;
-  setObstacles(bounds: readonly Bounds3[], commit?: boolean): void;
+  setObstacles(obstacles: readonly TriangleMesh[], commit?: boolean): void;
 }
 
 const copy = (v: Vec3): Vec3 => [v[0], v[1], v[2]];
@@ -75,23 +76,13 @@ function resolve(input: Partial<MovementOptions>, previous?: ResolvedMovement): 
   }
   return { enabled: true, bounds, speed, distance, seed, maxDeltaSeconds, stopProbability, speedVariation };
 }
-function cloneObstacles(bounds: readonly Bounds3[]): Bounds3[] {
-  if (!Array.isArray(bounds)) throw new RangeError('Movement obstacles must be an array');
-  return bounds.map((bound: Bounds3) => {
-    if (!bound) throw new RangeError('Movement obstacle bounds are required');
-    assertVec3(bound.min, 'obstacle.min'); assertVec3(bound.max, 'obstacle.max');
-    if (bound.min.some((value, axis) => value > bound.max[axis])) throw new RangeError('Obstacle min must not exceed max');
-    return { min: copy(bound.min), max: copy(bound.max) };
-  });
-}
-
-/** Wanders inside the consumer's domain using conservative world AABB obstacle proxies. */
-export function createMovement(options: MovementOptions, enclosure: { center: Vec3; radius: number }, origin: Vec3, obstacles: readonly Bounds3[]): MovementController {
+/** Wanders inside the consumer's domain with continuous obstacle clearance. */
+export function createMovement(options: MovementOptions, enclosure: { center: Vec3; radius: number }, origin: Vec3, obstacles: readonly TriangleMesh[]): MovementController {
   assertVec3(enclosure.center, 'Movement enclosure center');
   const localCenter = copy(enclosure.center);
   const radius = positive(enclosure.radius, 'Movement enclosure radius');
   let settings = resolve(options);
-  let field = cloneObstacles(obstacles);
+  let field = obstacles;
   let domain: MovementDomain;
   let requiredDistance: number;
   let position = copy(origin);
@@ -110,19 +101,19 @@ export function createMovement(options: MovementOptions, enclosure: { center: Ve
     if (!Number.isFinite(1.875 * longestLeg / referenceSpeed)) throw new RangeError('Movement speed is too small for a finite leg duration');
     return { domain, requiredDistance };
   }
-  function validate(nextOrigin: Vec3, nextDomain: MovementDomain, nextField: readonly Bounds3[], clearance: number): Vec3 {
+  function validate(nextOrigin: Vec3, nextDomain: MovementDomain, nextField: readonly TriangleMesh[], clearance: number): Vec3 {
     assertVec3(nextOrigin, 'Movement position');
     const center = add(nextOrigin, localCenter);
     assertVec3(center, 'Movement world center');
     if (!pointInDomain(nextDomain, center)) throw new RangeError('Movement enclosure must fit strictly inside its bounds');
-    if (nextField.some(box => distanceToBounds(center, box) <= clearance)) throw new RangeError('Movement enclosure violates obstacle clearance');
+    if (nextField.some(box => !clearsObstacle(center, box, clearance))) throw new RangeError('Movement enclosure violates obstacle clearance');
     return center;
   }
   ({ domain, requiredDistance } = geometry(settings));
   validate(position, domain, field, requiredDistance);
 
   // Candidate preparation is transactional, including its private PRNG state.
-  function prepareLeg(nextOrigin: Vec3, next: ResolvedMovement, nextDomain: MovementDomain, nextField: readonly Bounds3[], clearance: number, state: number, startVelocity: Vec3 = zero, preferred?: Vec3, intent?: TargetIntent): { leg: Leg; randomState: number } {
+  function prepareLeg(nextOrigin: Vec3, next: ResolvedMovement, nextDomain: MovementDomain, nextField: readonly TriangleMesh[], clearance: number, state: number, startVelocity: Vec3 = zero, preferred?: Vec3, intent?: TargetIntent): { leg: Leg; randomState: number } {
     const start = validate(nextOrigin, nextDomain, nextField, clearance);
     function random(): number {
       state = (state + 0x6d2b79f5) >>> 0;
@@ -149,7 +140,7 @@ export function createMovement(options: MovementOptions, enclosure: { center: Ve
       const polygon = curve.controlPoints.slice(1).reduce((sum, point, i) => sum + length(subtract(point, curve.controlPoints[i])), 0);
       return polygon > 0 && polygon <= next.distance && movementCurveSpeedBound(curve) <= referenceSpeed * (1 + 1e-12) && certifyMovementCurve(curve, nextDomain, nextField, clearance);
     }
-    const validCenter = (point: Vec3): boolean => point.every(Number.isFinite) && pointInDomain(nextDomain, point) && nextField.every(box => distanceToBounds(point, box) > clearance);
+    const validCenter = (point: Vec3): boolean => point.every(Number.isFinite) && pointInDomain(nextDomain, point) && nextField.every(box => clearsObstacle(point, box, clearance));
     const desiredSpeed = intent?.speed ?? referenceSpeed * (1 - next.speedVariation * random());
     const stop = intent?.stop ?? random() < next.stopProbability;
     const nextIntent = { speed: referenceSpeed * (1 - next.speedVariation * random()), stop: random() < next.stopProbability };
@@ -266,8 +257,7 @@ export function createMovement(options: MovementOptions, enclosure: { center: Ve
       settings = next; domain = nextGeometry.domain; requiredDistance = nextGeometry.requiredDistance;
       leg = prepared.leg; randomState = prepared.randomState;
     },
-    setObstacles(bounds, commit = true) {
-      const next = cloneObstacles(bounds);
+    setObstacles(next, commit = true) {
       validate(position, domain, next, requiredDistance);
       // Recertification preserves phase, target identity, velocity and random state.
       const remaining = remainingMovementCurve(leg!.curve, leg!.elapsed);

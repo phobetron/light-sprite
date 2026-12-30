@@ -15,7 +15,7 @@ export async function buildConsumerBundles() {
     const publicEntry = fileURLToPath(execFileSync(process.execPath, ['--input-type=module', '-e',
       "process.stdout.write(import.meta.resolve('light-sprite'))"], { cwd: root, encoding: 'utf8' }));
     assert.equal(publicEntry, path.join(root, 'dist/index.js'), 'Bundle consumers resolve the built public entry');
-    const consumers = ['controller', 'all-exports'] as const;
+    const consumers = ['controller', 'triangles', 'all-exports'] as const;
     await new Promise<void>((resolve, reject) => {
       const compiler = rspack(consumers.map(name => ({
         mode: 'production', target: ['web', 'es2022'],

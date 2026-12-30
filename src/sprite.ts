@@ -3,7 +3,9 @@ import { createBoxGeometry, createSphereGeometry } from './geometry';
 import { assertMatrix, assertVec3, identityMatrix, translationMatrix } from './math';
 import type { LightingOptions, PointLight, PointLightOptions, PointLightSnapshot } from './lighting';
 import type { Bounds3, Geometry, Mat4, MutableVec3, PositionSource, Vec3 } from './types';
-import { computeBufferBounds, createProgram, type BufferPositionSource } from './webgl';
+import { createProgram, readPositions, type BufferPositionSource } from './webgl';
+import { snapshotTriangles } from './modelGeometry';
+import { createTriangleMesh, type TriangleMesh } from './triangleMesh';
 import { createLightingGLSL } from './lighting';
 import { createShadowMap, type ShadowOptions } from './shadows';
 import { FlickerClock, resolveFlicker, resolveGlow, type GlowOptions, type FlickerOptions, type ResolvedGlow, type ResolvedFlicker } from './effects';
@@ -16,7 +18,7 @@ export interface ModelSource {
   worldMatrix?: Mat4 | (() => Mat4);
   /** Exclude simplified bounds proxies or non-casting surfaces. Default: true. */
   castsShadow?: boolean;
-  /** Include this model in movement clearance checks. Default: true. */
+  /** Use this triangle list for movement clearance checks. Default: true. */
   obstacle?: boolean;
 }
 
@@ -68,7 +70,7 @@ export interface LightSprite {
   /** Read current model transforms using cached local geometry bounds. */
   getModelBounds(): readonly Bounds3[];
   getMarkerBounds(): Bounds3;
-  /** Recalculate geometry bounds after consumer arrays or buffers change. */
+  /** Refresh bounds, collision geometry and shadows after arrays or buffers change. */
   refreshBounds(): void;
   dispose(): void;
 }
@@ -114,8 +116,25 @@ function colorValue(value: Vec3): Vec3 {
   return [...value];
 }
 
-function modelBounds(gl: WebGL2RenderingContext, model: ModelSource): Bounds3 {
-  return 'buffer' in model.geometry ? computeBufferBounds(gl, model.geometry) : computeBounds(model.geometry);
+interface ModelGeometry {
+  bounds: Bounds3;
+  triangles?: PositionSource;
+}
+
+function modelGeometry(gl: WebGL2RenderingContext, model: ModelSource): ModelGeometry {
+  const source = readPositions(gl, model.geometry);
+  const { positions, indices, offset = 0, stride = 3, start = 0 } = source;
+  const count = source.count ?? (indices?.length ?? Math.floor((positions.length - offset - 3) / stride) + 1) - start;
+  if (count % 3 !== 0) return { bounds: computeBounds(source) };
+  // Most glTF meshes already have packed positions. Keep their vertex sharing
+  // without a second index remap or widening their local coordinates.
+  if (positions instanceof Float32Array && offset === 0 && stride === 3 && start === 0 &&
+      count === (indices?.length ?? positions.length / 3) &&
+      (!indices || indices instanceof Uint16Array || indices instanceof Uint32Array)) {
+    return { bounds: computeBounds(source), triangles: { positions: positions.slice(), indices: indices?.slice() } };
+  }
+  const triangles = snapshotTriangles(source, Float64Array);
+  return { bounds: triangles.bounds, triangles };
 }
 
 interface Resources {
@@ -225,27 +244,27 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
   nonnegative(intensity, 'intensity');
   nonnegative(range, 'range');
   const models = [...(options.models ?? [])];
-  let bounds = models.map((model) => modelBounds(gl, model));
+  let geometrySnapshots = models.map(model => modelGeometry(gl, model));
   const movementEnclosure = marker === 'sphere'
     ? { center: [0, 0, 0] as Vec3, radius: Math.max(diameter / 2, 1e-6) }
     : { ...markerEnclosure, radius: Math.max(markerEnclosure.radius, 1e-6) };
   const defaultMatrix = identityMatrix();
-  type ObstacleSnapshot = { boxes: (Bounds3 | undefined)[]; matrices: (number[] | undefined)[]; flags: boolean[]; combined: Bounds3[] };
-  let obstacleSnapshot: ObstacleSnapshot = { boxes: [], matrices: [], flags: [], combined: [] };
-  // Compare only the 16 matrix values in steady frames. Allocate/transform bounds
+  type ObstacleSnapshot = { meshes: (TriangleMesh | undefined)[]; matrices: (number[] | undefined)[]; flags: boolean[]; combined: TriangleMesh[] };
+  let obstacleSnapshot: ObstacleSnapshot = { meshes: [], matrices: [], flags: [], combined: [] };
+  // Compare only the 16 matrix values in steady frames. Rebuild a mesh
   // only after a change; movement never reads back GPU geometry during updates.
-  const sampleObstacles = (local = bounds, force = false): ObstacleSnapshot => {
+  const sampleObstacles = (local = geometrySnapshots, force = false): ObstacleSnapshot => {
     let next = obstacleSnapshot;
     const writable = () => {
       if (next === obstacleSnapshot) next = {
-        boxes: [...next.boxes], matrices: [...next.matrices], flags: [...next.flags], combined: next.combined,
+        meshes: [...next.meshes], matrices: [...next.matrices], flags: [...next.flags], combined: next.combined,
       };
     };
     for (let index = 0; index < models.length; index++) {
       const model = models[index];
       const include = model.obstacle !== false;
       if (!include) {
-        if (next.flags[index] !== false) { writable(); next.flags[index] = false; next.boxes[index] = undefined; next.matrices[index] = undefined; }
+        if (next.flags[index] !== false) { writable(); next.flags[index] = false; next.meshes[index] = undefined; next.matrices[index] = undefined; }
         continue;
       }
       const matrix = typeof model.worldMatrix === 'function' ? model.worldMatrix() : model.worldMatrix ?? defaultMatrix;
@@ -255,12 +274,16 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
         if (matrix[component] !== previous![component]) { changed = true; break; }
       }
       if (changed) {
-        const box = transformBounds(local[index], matrix);
+        const { triangles } = local[index];
+        if (!triangles) throw new RangeError('Movement obstacles require complete triangles (a draw count divisible by three).');
+        assertMatrix(matrix);
+        if (matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0 || matrix[15] !== 1) throw new RangeError('Movement requires an affine matrix');
+        const mesh = createTriangleMesh(triangles, matrix);
         const snapshot = Array.from(matrix);
-        writable(); next.boxes[index] = box; next.matrices[index] = snapshot; next.flags[index] = true;
+        writable(); next.meshes[index] = mesh; next.matrices[index] = snapshot; next.flags[index] = true;
       }
     }
-    if (next !== obstacleSnapshot) next.combined = next.boxes.filter((box): box is Bounds3 => box !== undefined);
+    if (next !== obstacleSnapshot) next.combined = next.meshes.filter((mesh): mesh is TriangleMesh => mesh !== undefined);
     return next;
   };
   let movement: MovementController | null = null;
@@ -485,10 +508,10 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
     },
     getModelBounds() {
       assertLive();
-      return bounds.map((local, index) => {
+      return geometrySnapshots.map(({ bounds }, index) => {
         const sourceMatrix = models[index].worldMatrix;
         const matrix = typeof sourceMatrix === 'function' ? sourceMatrix() : sourceMatrix ?? identityMatrix();
-        return transformBounds(local, matrix);
+        return transformBounds(bounds, matrix);
       });
     },
     getMarkerBounds() {
@@ -497,11 +520,11 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
     },
     refreshBounds() {
       assertLive();
-      const next = models.map((model) => modelBounds(gl, model));
+      const next = models.map(model => modelGeometry(gl, model));
       const obstacleCandidate = movement ? sampleObstacles(next, true) : null;
       if (movement && obstacleCandidate) movement.setObstacles(obstacleCandidate.combined, false);
       shadowMap?.refresh();
-      bounds = next;
+      geometrySnapshots = next;
       if (movement && obstacleCandidate) { movement.setObstacles(obstacleCandidate.combined); obstacleSnapshot = obstacleCandidate; }
     },
     dispose() {

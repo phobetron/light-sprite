@@ -1,6 +1,7 @@
 import { assertVec3 } from './math';
-import { distanceToBounds, firstObstacleDistance, pointInDomain } from './movementGeometry';
+import { clearsObstacle, pointInDomain } from './movementGeometry';
 import type { MovementDomain } from './movementGeometry';
+import type { TriangleMesh } from './triangleMesh';
 import type { Bounds3, Vec3 } from './types';
 
 export type CurveControlPoints = readonly [Vec3, Vec3, Vec3, Vec3, Vec3, Vec3];
@@ -102,12 +103,12 @@ function hullDistance(points: readonly Vec3[], obstacle: Bounds3): number {
   });
   return Math.hypot(...gaps);
 }
-function chordClear(points: readonly Vec3[], obstacle: Bounds3, clearance: number): boolean {
+function chordClear(points: readonly Vec3[], obstacle: TriangleMesh, clearance: number): boolean {
   const start = points[0], end = points[points.length - 1];
   const delta = end.map((value, i) => value - start[i]) as unknown as Vec3;
   const length = Math.hypot(...delta);
-  if (!Number.isFinite(length) || length === 0) return false;
-  const direction = delta.map(value => value / length) as unknown as Vec3;
+  if (!Number.isFinite(length)) return false;
+  const direction = length === 0 ? delta : delta.map(value => value / length) as unknown as Vec3;
   const flatness = Math.max(...points.map(point => {
     const projection = Math.max(0, Math.min(length, point.reduce((sum, value, i) => sum + (value - start[i]) * direction[i], 0)));
     return Math.hypot(...point.map((value, i) => value - start[i] - projection * direction[i]));
@@ -115,18 +116,17 @@ function chordClear(points: readonly Vec3[], obstacle: Bounds3, clearance: numbe
   const inflated = clearance + flatness;
   // Distance to a convex segment is convex, so every curve point is within
   // flatness of the chord. The entire inflated chord must clear the obstacle.
-  return Number.isFinite(inflated) && Number.isFinite(Math.fround(length)) && Number.isFinite(Math.fround(inflated)) &&
-    distanceToBounds(start, obstacle) > inflated && distanceToBounds(end, obstacle) > inflated &&
-    firstObstacleDistance(start, direction, length, obstacle, inflated) === length;
+  if (!Number.isFinite(Math.fround(length)) || !Number.isFinite(Math.fround(inflated))) return false;
+  return obstacle.firstContact(start, direction, length, inflated) === Infinity;
 }
 
 /** Continuous, conservative certificate. Budget exhaustion never accepts a curve. */
-export function certifyMovementCurve(curve: MovementCurve, domain: MovementDomain, obstacles: readonly Bounds3[], requiredDistance: number, options: CurveCertificateOptions = {}): boolean {
+export function certifyMovementCurve(curve: MovementCurve, domain: MovementDomain, obstacles: readonly TriangleMesh[], requiredDistance: number, options: CurveCertificateOptions = {}): boolean {
   validateCurve(curve);
   if (!Number.isFinite(requiredDistance) || requiredDistance < 0) throw new RangeError('Curve clearance must be nonnegative and finite');
   const maxDepth = options.maxDepth ?? 10, maxNodes = options.maxNodes ?? 127;
   if (!Number.isInteger(maxDepth) || maxDepth < 0 || maxDepth > 20 || !Number.isInteger(maxNodes) || maxNodes < 1 || maxNodes > 65535) throw new RangeError('Invalid curve certificate budget');
-  obstacles.forEach(obstacle => distanceToBounds(curve.controlPoints[0], obstacle));
+  if (!obstacles.every(obstacle => clearsObstacle(curve.controlPoints[0], obstacle, requiredDistance))) return false;
   // Cover interpolation and distance arithmetic at every permitted split depth.
   // This guard supplements the caller's world/float32 movement padding.
   let curveScale = 1;

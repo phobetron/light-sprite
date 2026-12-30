@@ -1,4 +1,5 @@
 import { assertVec3 } from './math';
+import type { TriangleMesh } from './triangleMesh';
 import type { Bounds3, Vec3 } from './types';
 
 export type MovementBounds =
@@ -77,6 +78,11 @@ export function distanceToBounds(point: Vec3, bounds: Bounds3): number {
   return Math.hypot(...point.map((value, i) => Math.max(bounds.min[i] - value, 0, value - bounds.max[i])));
 }
 
+export function clearsObstacle(point: Vec3, obstacle: TriangleMesh, clearance: number): boolean {
+  if (distanceToBounds(point, obstacle) > clearance) return true;
+  return obstacle.firstContact(point, [0, 0, 0], 0, clearance) === Infinity && !obstacle.contains(point);
+}
+
 export function pointInDomain(domain: MovementDomain, point: Vec3): boolean {
   assertVec3(point, 'point');
   if (domain.shape === 'sphere') return Math.hypot(...point.map((value, i) => value - domain.center[i])) < domain.radius!;
@@ -101,52 +107,9 @@ export function rayDomainDistance(domain: MovementDomain, origin: Vec3, directio
   return b > 0 ? -c / (b + root) : (-b + root) / a;
 }
 
-/** Earliest contact with the rounded box; tangency is conservatively a contact. */
-export function firstObstacleDistance(origin: Vec3, direction: Vec3, maxDistance: number, bounds: Bounds3, requiredDistance: number): number {
+/** Earliest contact up to maxDistance. Tangency is conservatively a contact. */
+export function firstObstacleDistance(origin: Vec3, direction: Vec3, maxDistance: number, bounds: TriangleMesh, requiredDistance: number): number {
   validateRay(origin, direction); validateBounds(bounds);
   nonnegative(maxDistance, 'maxDistance'); nonnegative(requiredDistance, 'requiredDistance');
-  if (distanceToBounds(origin, bounds) <= requiredDistance) return 0;
-  let enter = 0, exit = maxDistance;
-  for (let i = 0; i < 3; i++) {
-    const low = bounds.min[i] - requiredDistance, high = bounds.max[i] + requiredDistance;
-    if (direction[i] === 0) {
-      if (origin[i] < low || origin[i] > high) return maxDistance;
-    } else {
-      const t1 = (low - origin[i]) / direction[i], t2 = (high - origin[i]) / direction[i];
-      enter = Math.max(enter, Math.min(t1, t2)); exit = Math.min(exit, Math.max(t1, t2));
-    }
-  }
-  if (enter > exit || enter >= maxDistance) return maxDistance;
-  const splits = [enter, exit];
-  for (let i = 0; i < 3; i++) if (direction[i] !== 0) {
-    for (const face of [bounds.min[i], bounds.max[i]]) {
-      const t = (face - origin[i]) / direction[i];
-      if (t > enter && t < exit) splits.push(t);
-    }
-  }
-  splits.sort((a, b) => a - b);
-  for (let segment = 0; segment < splits.length - 1; segment++) {
-    const start = splits[segment], length = splits[segment + 1] - start;
-    let a = 0, b = 0, c = -requiredDistance * requiredDistance;
-    for (let i = 0; i < 3; i++) {
-      const middle = origin[i] + direction[i] * (start + length / 2);
-      const face = middle < bounds.min[i] ? bounds.min[i] : middle > bounds.max[i] ? bounds.max[i] : undefined;
-      if (face !== undefined) {
-        const offset = origin[i] + direction[i] * start - face;
-        a += direction[i] * direction[i]; b += offset * direction[i]; c += offset * offset;
-      }
-    }
-    if (c <= 0) return start;
-    if (a === 0 || b >= 0) continue;
-    let discriminant = b * b - a * c;
-    const error = 8 * Number.EPSILON * (b * b + Math.abs(a * c));
-    if (discriminant < -error) continue;
-    discriminant = Math.max(0, discriminant);
-    // Here b < 0, so this form avoids subtracting nearly equal values.
-    const contact = c / (-b + Math.sqrt(discriminant));
-    if (contact >= 0 && contact <= length) return Math.min(maxDistance, start + contact);
-  }
-  // A zero-length broad phase interval may be a tangent contact.
-  if (enter === exit && distanceToBounds(origin.map((value, i) => value + direction[i] * enter) as unknown as Vec3, bounds) <= requiredDistance) return enter;
-  return maxDistance;
+  return Math.min(maxDistance, bounds.firstContact(origin, direction, maxDistance, requiredDistance));
 }

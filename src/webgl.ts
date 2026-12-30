@@ -1,5 +1,5 @@
 import { computeBounds } from './bounds';
-import type { Bounds3 } from './types';
+import type { Bounds3, PositionSource } from './types';
 
 /** A float32 XYZ attribute in an existing consumer-owned WebGL buffer. */
 export interface BufferPositionSource {
@@ -16,6 +16,11 @@ export interface BufferPositionSource {
 
 /** Read an existing float32 position buffer once, without changing its bindings. */
 export function computeBufferBounds(gl: WebGL2RenderingContext, source: BufferPositionSource): Bounds3 {
+  return computeBounds(readPositions(gl, source));
+}
+
+export function readPositions(gl: WebGL2RenderingContext, source: BufferPositionSource | PositionSource): PositionSource {
+  if (!('buffer' in source)) return source;
   if (!gl.isBuffer(source.buffer)) throw new TypeError('Position buffer must belong to the supplied WebGL context.');
   if (gl.isContextLost()) throw new Error('Cannot read geometry while the WebGL context is lost.');
   const byteStride = source.byteStride ?? 12;
@@ -43,13 +48,13 @@ export function computeBufferBounds(gl: WebGL2RenderingContext, source: BufferPo
         if (index >= vertexCount) throw new RangeError('Index references a vertex outside count.');
       }
     }
-    return computeBounds({
+    return {
       positions,
       stride: byteStride / 4,
       offset: byteOffset / 4,
       indices: source.indices,
       count: source.indices?.length ?? vertexCount,
-    });
+    };
   } finally {
     gl.bindBuffer(gl.COPY_READ_BUFFER, previous);
   }

@@ -249,13 +249,26 @@ Here `cylinderModels` and `floorGeometry` are your scene data. Registered models
 
 The complete marker stays inside the domain. Spheres use their radius; cubes and custom geometry use an enclosing sphere, including any local centre offset. Obstacle clearance adds at least **10% of the enclosure's diameter** beyond its surface: 1 cm for the default 10 cm sphere. `movementSphere` exposes its current centre, radius, and clearance.
 
-Collision checks use conservative world-axis-aligned model bounds. Register hollow structures as separate walls or parts; one box around a hollow group also excludes its empty interior. The entire planned curve is checked, including between rendered frames. Movement makes smooth turns and stops; when a safe continuation cannot be found within the planning budget, it brakes to a stop and tries again. That safety stop can occur even with `stopProbability: 0`.
+Movement checks the marker's enclosing sphere against the faces, edges and vertices of each model's triangles. Register the same indexed or nonindexed triangle list you draw. A single model can contain many branches with open space between them. The sphere can pass through any gap with enough clearance. The library builds a bounding volume hierarchy internally to skip distant triangles.
+
+When migrating from 1.0, replace two-corner bounds proxies with the actual mesh. Each movement obstacle needs a draw count divisible by three. For a solid rectangular obstacle, use `createBoxGeometry()` and its transform. Use `obstacle: false` for models that only supply bounds or shadows. `getModelBounds()` still reports world-space boxes.
+
+```ts
+const sprite = createLightSprite(gl, {
+  position: [-1.6, 5.2, 2.2],
+  diameter: 0.12,
+  models: [{ geometry: { positions, indices }, worldMatrix }],
+  movement: { bounds: { shape: 'cube', center: [0, 7, 0.75], size: [10, 8, 4] } },
+});
+```
+
+Both sides of each triangle block movement. Closed meshes also reject positions inside the solid using even-odd containment. Open meshes block their surfaces only. The entire planned curve is checked, including between rendered frames. Movement makes smooth turns and stops; when a safe continuation cannot be found within the planning budget, it brakes to a stop and tries again. That safety stop can occur even with `stopProbability: 0`.
 
 Movement advances by elapsed seconds × `speed`, capped by `maxDeltaSeconds`; excess scaled time is discarded. Flicker uses the full unscaled elapsed time. Under ordinary deltas below the cap, the same seed and inputs produce deterministic movement across update cadences. Very large pace multipliers or slow frames can hit the cap instead of giving an exact pace ratio.
 
 Position and configuration changes validate before committing. Manual positioning must respect the configured domain and clearance even while paused. Changing only `speed` preserves phase; changing planning options or calling `setPosition()` can restart motion. Bounds must leave positive room, and extremely small or unrepresentable distances are rejected.
 
-Update model transforms before the sprite and keep them consistent through rendering. Transform changes are detected automatically; geometry changes require `refreshBounds()`. An obstacle change that blocks the remaining safe path can make `update()` or a setter throw even if the current position is clear. Correct the obstacle or reposition the marker; the controller does not weaken clearance to continue.
+Update model transforms before the sprite and keep them consistent through rendering. The controller caches the collision hierarchy for static models and rebuilds it when their transform changes. Call `refreshBounds()` after changing geometry. An obstacle change that blocks the remaining safe path can make `update()` or a setter throw even if the current position is clear. Correct the obstacle or reposition the marker; the controller does not weaken clearance to continue.
 
 The domain is virtual: it is not drawn and does not clip glow, lighting, or shadow range. Geometry and receivers outside it still participate in lighting and shadows.
 
@@ -336,4 +349,4 @@ pnpm benchmark:movement              # Optional CPU movement measurements.
 
 Use `CHROME_PATH` to select an existing Chrome/Chromium executable for tests. See the [test guide](https://github.com/phobetron/light-sprite/blob/main/tests/README.md) for focused commands and fixture ownership. Authored source, configuration, tests, and fixtures are TypeScript.
 
-`pnpm build` writes the ESM library and declarations to `dist/`; the demo builds to `demo-dist/`. `pnpm pack` builds and packages the library. Package tests verify packed imports, isolated consumer types, declaration-map sources, and package contents. The working delivery limit is **20 KiB gzip (20,480 bytes)** per default-controller and full-runtime-API consumer bundle, enforced by production Rspack builds targeting ES2022 with gzip at level 9. Published TypeScript sources support editor navigation from declaration maps.
+`pnpm build` writes the ESM library and declarations to `dist/`; the demo builds to `demo-dist/`. `pnpm pack` builds and packages the library. Package tests verify packed imports, isolated consumer types, declaration-map sources, and package contents. The working delivery limit is **20 KiB gzip (20,480 bytes)** for each consumer bundle (default controller, triangle movement and full runtime API), enforced by production Rspack builds targeting ES2022 with gzip at level 9. Published TypeScript sources support editor navigation from declaration maps.

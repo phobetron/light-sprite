@@ -1,11 +1,12 @@
+import { boxObstacle } from '../support/unit/boxObstacle';
 import { describe, expect, it } from '@rstest/core';
 import { certifyMovementCurve, createMovementCurve, createMovementCurveEvaluator, evaluateMovementCurve, movementCurveSpeedBound, movementCurveVelocity, remainingMovementCurve } from '../../src/movementCurve';
 import type { MovementCurve } from '../../src/movementCurve';
 import { distanceToBounds, movementPadding, pointInDomain, prepareDomain } from '../../src/movementGeometry';
-import type { Bounds3, Vec3 } from '../../src/types';
+import type { Vec3 } from '../../src/types';
 
 const cube = prepareDomain({ shape: 'cube', center: [0, 0, 0], size: [20, 20, 20] }, 0, 0);
-const obstacle: Bounds3 = { min: [-0.2, 0.8, -0.2], max: [0.2, 1.2, 0.2] };
+const obstacle = boxObstacle({ min: [-0.2, 0.8, -0.2], max: [0.2, 1.2, 0.2] });
 const bulge: MovementCurve = { duration: 2, controlPoints: [[-2, 0, 0], [-1, 2, 0], [-0.5, 2, 0], [0.5, 2, 0], [1, 2, 0], [2, 0, 0]] };
 
 describe('movement curve evaluation', () => {
@@ -78,19 +79,19 @@ describe('movement curve evaluation', () => {
 
 describe('movement curve certification', () => {
   it('certifies large obstacle collections without argument spreading', () => {
-    const outside = { min: [20, 20, 20] as Vec3, max: [21, 21, 21] as Vec3 };
+    const outside = boxObstacle({ min: [20, 20, 20] as Vec3, max: [21, 21, 21] as Vec3 });
     expect(certifyMovementCurve(bulge, cube, Array.from({ length: 30000 }, () => outside), 0.1)).toBe(true);
-    expect(certifyMovementCurve(bulge, cube, [...Array.from({ length: 30000 }, () => outside), { min: [-0.2, 1.8, -0.2], max: [0.2, 2, 0.2] }], 0.1)).toBe(false);
+    expect(certifyMovementCurve(bulge, cube, [...Array.from({ length: 30000 }, () => outside), boxObstacle({ min: [-0.2, 1.8, -0.2], max: [0.2, 2, 0.2] })], 0.1)).toBe(false);
   });
 
   it('keeps a distant obstacle from inflating nearby clearance while retaining large-coordinate guards', () => {
-    const far: Bounds3 = { min: [1e15, 1e15, 1e15], max: [1e15 + 1, 1e15 + 1, 1e15 + 1] };
+    const far = boxObstacle({ min: [1e15, 1e15, 1e15], max: [1e15 + 1, 1e15 + 1, 1e15 + 1] });
     expect(certifyMovementCurve(bulge, cube, [obstacle], 0.1)).toBe(true);
     expect(certifyMovementCurve(bulge, cube, [far], 0.1)).toBe(true);
     expect(certifyMovementCurve(bulge, cube, [obstacle, far], 0.1)).toBe(true);
     const center = 1e12;
     const domain = prepareDomain({ shape: 'cube', center: [center, 0, 0], size: [20, 20, 20] }, 0, 0);
-    const box: Bounds3 = { min: [center, 0, 0], max: [center + 1, 1, 1] };
+    const box = boxObstacle({ min: [center, 0, 0], max: [center + 1, 1, 1] });
     for (const y of [0.5, 2, 2.001]) {
       const curve = createMovementCurve([center - 2, y, 0.5], [center + 3, y, 0.5], [1, 0, 0], [1, 0, 0], 5);
       expect(certifyMovementCurve(curve, domain, [box, far], 1)).toBe(false);
@@ -101,10 +102,10 @@ describe('movement curve certification', () => {
 
   it('certifies only the future trajectory after an obstacle is added behind it', () => {
     const curve = createMovementCurve([-3, 0, 0], [3, 0, 0], [1, 0, 0], [1, 0, 0], 6);
-    const behind: Bounds3 = { min: [-2.1, -0.2, -0.2], max: [-1.9, 0.2, 0.2] };
+    const behind = boxObstacle({ min: [-2.1, -0.2, -0.2], max: [-1.9, 0.2, 0.2] });
     expect(certifyMovementCurve(curve, cube, [behind], 0.2)).toBe(false);
     expect(certifyMovementCurve(remainingMovementCurve(curve, 3)!, cube, [behind], 0.2)).toBe(true);
-    const ahead: Bounds3 = { min: [1.9, -0.2, -0.2], max: [2.1, 0.2, 0.2] };
+    const ahead = boxObstacle({ min: [1.9, -0.2, -0.2], max: [2.1, 0.2, 0.2] });
     expect(certifyMovementCurve(remainingMovementCurve(curve, 3)!, cube, [ahead], 0.2)).toBe(false);
   });
 
@@ -118,7 +119,7 @@ describe('movement curve certification', () => {
   });
 
   it('rejects curved collision even with clear endpoints and chord', () => {
-    const hit: Bounds3 = { min: [-0.2, 1.8, -0.2], max: [0.2, 2, 0.2] };
+    const hit = boxObstacle({ min: [-0.2, 1.8, -0.2], max: [0.2, 2, 0.2] });
     expect(distanceToBounds(bulge.controlPoints[0], hit)).toBeGreaterThan(0.1);
     expect(distanceToBounds(bulge.controlPoints[5], hit)).toBeGreaterThan(0.1);
     expect(distanceToBounds(evaluateMovementCurve(bulge, 1), hit)).toBeLessThan(0.1);
@@ -135,11 +136,11 @@ describe('movement curve certification', () => {
     // The control hull's AABB overlaps the obstacle; the diagonal chord still
     // clears its rounded corner by more than one world unit.
     const diagonal = createMovementCurve([-3, 0.8, 0.5], [0.8, -3, 0.5], [0.76, -0.76, 0], [0.76, -0.76, 0], 5);
-    expect(certifyMovementCurve(diagonal, cube, [{ min: [0, 0, 0], max: [1, 1, 1] }], 1, { maxNodes: 1 })).toBe(true);
+    expect(certifyMovementCurve(diagonal, cube, [boxObstacle({ min: [0, 0, 0], max: [1, 1, 1] })], 1, { maxNodes: 1 })).toBe(true);
   });
 
   it('rejects tangency and near tangency without weakening clearance', () => {
-    const box: Bounds3 = { min: [0, 0, 0], max: [1, 1, 1] };
+    const box = boxObstacle({ min: [0, 0, 0], max: [1, 1, 1] });
     for (const y of [2, 2 - 1e-10, 2 + 1e-14]) {
       const curve = createMovementCurve([-2, y, 0.5], [3, y, 0.5], [1, 0, 0], [1, 0, 0], 5);
       expect(certifyMovementCurve(curve, cube, [box], 1)).toBe(false);

@@ -1,7 +1,8 @@
-import { boundsSphere, computeBounds, transformBounds } from './bounds';
+import { boundsSphere, transformBounds } from './bounds';
 import { identityMatrix, lookAtMatrix, multiplyMatrices, perspectiveMatrix } from './math';
 import type { Bounds3, Geometry, Mat4, PositionSource, Vec3 } from './types';
-import { createProgram } from './webgl';
+import { snapshotTriangles } from './modelGeometry';
+import { createProgram, readPositions } from './webgl';
 import type { BufferPositionSource } from './webgl';
 
 export interface ShadowOptions {
@@ -51,66 +52,7 @@ const directions: readonly [Vec3, Vec3][] = [
 ];
 
 function snapshot(gl: WebGL2RenderingContext, model: ShadowCaster): Snapshot {
-  let source: PositionSource;
-  if ('buffer' in model.geometry) {
-    const geometry = model.geometry;
-    if (!gl.isBuffer(geometry.buffer)) throw new TypeError('Position buffer must belong to the supplied WebGL context.');
-    if (gl.isContextLost()) throw new Error('Cannot read geometry while the WebGL context is lost.');
-    const byteStride = geometry.byteStride ?? 12;
-    const byteOffset = geometry.byteOffset ?? 0;
-    if (!Number.isSafeInteger(byteStride) || byteStride < 12 || byteStride % 4 !== 0) throw new RangeError('byteStride must be a multiple of four and at least 12.');
-    if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 || byteOffset % 4 !== 0) throw new RangeError('byteOffset must be a nonnegative multiple of four.');
-    const previous = gl.getParameter(gl.COPY_READ_BUFFER_BINDING) as WebGLBuffer | null;
-    try {
-      gl.bindBuffer(gl.COPY_READ_BUFFER, geometry.buffer);
-      const size = gl.getBufferParameter(gl.COPY_READ_BUFFER, gl.BUFFER_SIZE) as number;
-      if (size % 4 !== 0) throw new RangeError('Float32 position buffer size must be a multiple of four.');
-      const positions = new Float32Array(size / 4);
-      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, positions);
-      const stride = byteStride / 4;
-      const offset = byteOffset / 4;
-      const available = Math.max(0, Math.floor((positions.length - offset - 3) / stride) + 1);
-      const vertexCount = geometry.count ?? available;
-      if (!Number.isSafeInteger(vertexCount) || vertexCount <= 0 || vertexCount > available) throw new RangeError('count must select one or more complete vertices in the buffer.');
-      if (geometry.indices) for (const index of geometry.indices) {
-        if (index >= vertexCount) throw new RangeError('Index references a vertex outside count.');
-      }
-      source = { positions, stride, offset, indices: geometry.indices, count: geometry.indices?.length ?? vertexCount };
-    } finally { gl.bindBuffer(gl.COPY_READ_BUFFER, previous); }
-  } else source = model.geometry;
-  const bounds = computeBounds(source);
-  const { positions, stride = 3, offset = 0, start = 0, indices } = source;
-  const available = indices?.length ?? Math.max(0, Math.floor((positions.length - offset - 3) / stride) + 1);
-  const count = source.count ?? available - start;
-  if (count % 3 !== 0) throw new RangeError('Shadow casters require complete triangles (a draw count divisible by three).');
-  // Remap only referenced vertices: draw ranges may select a small part of a
-  // large/interleaved source. Keep triangle order and use indices only if cheaper.
-  let remap: Map<number, number> | undefined;
-  if (indices) {
-    remap = new Map();
-    for (let item = 0; item < count; item++) {
-      const vertex = indices[start + item];
-      if (!remap.has(vertex)) remap.set(vertex, remap.size);
-    }
-  }
-  // WebGL 2 reserves the maximum element value for fixed primitive restart.
-  const indexBytes = remap && remap.size <= 65535 ? 2 : 4;
-  const indexed = remap && remap.size * 12 + count * indexBytes < count * 12;
-  const packed = new Float32Array((indexed ? remap!.size : count) * 3);
-  const packedIndices = indexed ? (indexBytes === 2 ? new Uint16Array(count) : new Uint32Array(count)) : undefined;
-  if (indexed) {
-    for (const [vertex, destination] of remap!) {
-      for (let axis = 0; axis < 3; axis++) packed[destination * 3 + axis] = positions[offset + vertex * stride + axis];
-    }
-    for (let item = 0; item < count; item++) packedIndices![item] = remap!.get(indices![start + item])!;
-  } else {
-    for (let item = 0; item < count; item++) {
-      const vertex = indices ? indices[start + item] : start + item;
-      for (let axis = 0; axis < 3; axis++) packed[item * 3 + axis] = positions[offset + vertex * stride + axis];
-    }
-  }
-  if (!packed.every(Number.isFinite)) throw new RangeError('Shadow positions must be representable as finite float32 values.');
-  return { model, positions: packed, indices: packedIndices, bounds };
+  return { model, ...snapshotTriangles(readPositions(gl, model.geometry), Float32Array) };
 }
 const identity = identityMatrix();
 function worldMatrix(model: ShadowCaster): Mat4 {

@@ -106,6 +106,51 @@ test('custom marker enclosures retain offset and obstacle clearance', async ({ g
   });
 });
 
+test('one indexed model admits movement between its branches and rejects contact', async ({ gpuPage }) => {
+  await gpuPage.evaluate(async () => {
+    const helperURL = '/support/movement.js';
+    const helpers = await import(helperURL) as typeof import('../support/browser/movement');
+    const check: typeof helpers.check = helpers.check;
+    const { equal, rejects } = helpers;
+    const harness = await helpers.createMovementHarness();
+    const { sprite, cubeBounds, gl, buffer } = harness;
+    try {
+      // Two parallel sheets sharing one draw. The origin lies inside their combined bounds.
+      const positions = new Float32Array([-0.5, -6, -6, -0.5, 6, -6, -0.5, 0, 6,
+        0.5, -6, -6, 0.5, 6, -6, 0.5, 0, 6]);
+      const indices = new Uint16Array([0, 1, 2, 3, 4, 5]);
+      const gpuBuffer = buffer(positions);
+      const movement = { bounds: cubeBounds, seed: 31, speed: 4, distance: 4 };
+      const cpu = sprite({ movement, models: [{ geometry: { positions, indices } }] });
+      const gpu = sprite({ movement, models: [{ geometry: { buffer: gpuBuffer, indices } }] });
+      equal(cpu.getModelBounds(), [{ min: [-0.5, -6, -6], max: [0.5, 6, 6] }], 'Bounds remain available');
+      for (let frame = 0; frame < 600; frame++) {
+        cpu.update(1 / 20);
+        gpu.update(1 / 20);
+        equal(cpu.position, gpu.position, 'CPU and GPU triangle snapshots agree');
+        check(Math.abs(cpu.position[0]) < 0.44, 'The sphere and its clearance stay between the sheets');
+      }
+      cpu.setMovement(false);
+      cpu.setPosition([0, 0, 0]);
+      rejects(() => cpu.setPosition([0.45, 0, 0]), 'A paused marker must clear triangle interiors');
+      for (let i = 0; i < 9; i += 3) positions[i] = 0;
+      rejects(() => cpu.refreshBounds(), 'A refresh cannot move a sheet into the marker');
+      cpu.setPosition([0, 0, 0]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gpuBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, positions);
+      gpu.setPosition([0, 0, 0]);
+      rejects(() => gpu.refreshBounds(), 'GPU refresh revalidates the new triangles');
+      equal(gpu.getModelBounds(), cpu.getModelBounds(), 'Rejected geometry leaves the previous snapshots intact');
+      const corners = { positions: [-1, -1, -1, 1, 1, 1] };
+      rejects(() => sprite({ movement, models: [{ geometry: corners }] }), 'Obstacle draws require triangles');
+      const boundsOnly = sprite({ models: [{ geometry: corners }] });
+      rejects(() => boundsOnly.setMovement(movement), 'Delayed movement validates obstacle topology');
+    } finally {
+      harness.dispose();
+    }
+  });
+});
+
 test('transform updates and explicit GPU bounds refresh reach collision planning', async ({ gpuPage }) => {
   await gpuPage.evaluate(async () => {
     const helperURL = '/support/movement.js';
@@ -143,7 +188,7 @@ test('transform updates and explicit GPU bounds refresh reach collision planning
           gpuPositions[i] += 1;
         gl.bindBuffer(gl.ARRAY_BUFFER, gpuBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, gpuPositions, gl.DYNAMIC_DRAW);
-        const gpu = sprite({ movement: { bounds: cubeBounds }, models: [{ geometry: { buffer: gpuBuffer, count: gpuPositions.length / 3 }, castsShadow: false }] });
+        const gpu = sprite({ movement: { bounds: cubeBounds }, models: [{ geometry: { buffer: gpuBuffer, count: gpuPositions.length / 3, indices: gpuGeometry.indices }, castsShadow: false }] });
         const cachedReads = readbacks, cachedQueries = queries;
         for (let i = 0; i < 300; i++)
           gpu.update(1 / 60);

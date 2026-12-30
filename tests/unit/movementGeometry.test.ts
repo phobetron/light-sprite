@@ -1,12 +1,13 @@
+import { boxObstacle } from '../support/unit/boxObstacle';
 import { describe, expect, it } from '@rstest/core';
 import { distanceToBounds, firstObstacleDistance, movementPadding, normalizeMovementBounds, pointInDomain, prepareDomain, rayDomainDistance } from '../../src/movementGeometry';
 import type { Bounds3, Vec3 } from '../../src/types';
 
-const obstacle: Bounds3 = { min: [0, 0, 0], max: [1, 1, 1] };
+const obstacle = boxObstacle({ min: [0, 0, 0], max: [1, 1, 1] });
 function along(origin: Vec3, direction: Vec3, distance: number): Vec3 {
   return [origin[0] + direction[0] * distance, origin[1] + direction[1] * distance, origin[2] + direction[2] * distance];
 }
-function verifyApproach(origin: Vec3, direction: Vec3, limit: number, box: Bounds3, clearance: number): number {
+function verifyApproach(origin: Vec3, direction: Vec3, limit: number, box: typeof obstacle, clearance: number): number {
   const hit = firstObstacleDistance(origin, direction, limit, box, clearance);
   for (const fraction of [0, 0.25, 0.5, 0.75, 0.99]) {
     expect(distanceToBounds(along(origin, direction, hit * fraction), box)).toBeGreaterThanOrEqual(clearance);
@@ -52,7 +53,7 @@ describe('continuous movement geometry', () => {
   });
 
   it('detects a thin obstacle even when both ray endpoints clear it', () => {
-    const thin: Bounds3 = { min: [0, -1, -1], max: [0.000001, 1, 1] };
+    const thin = boxObstacle({ min: [0, -1, -1], max: [0.000001, 1, 1] });
     const origin: Vec3 = [-100, 0, 0], direction: Vec3 = [1, 0, 0];
     expect(distanceToBounds(along(origin, direction, 200), thin)).toBeGreaterThan(1);
     const hit = verifyApproach(origin, direction, 200, thin, 0.6);
@@ -76,7 +77,7 @@ describe('continuous movement geometry', () => {
     expect(verifyApproach([-2, 2, 0.5], [1, 0, 0], 5, obstacle, 1)).toBeCloseTo(2, 10);
     expect(firstObstacleDistance([-0.5, 0.5, 0.5], [1, 0, 0], 5, obstacle, 1)).toBe(0);
     expect(() => firstObstacleDistance([-2, 0, 0], [0, 0, 0], 5, obstacle, 1)).toThrow();
-    expect(() => firstObstacleDistance([-2, 0, 0], [1, 0, 0], 5, { min: [1, 0, 0], max: [0, 1, 1] }, 1)).toThrow();
+    expect(() => firstObstacleDistance([-2, 0, 0], [1, 0, 0], 5, { ...obstacle, min: [1, 0, 0], max: [0, 1, 1] }, 1)).toThrow();
   });
 
   it('finds oblique corner contact across face crossing intervals', () => {

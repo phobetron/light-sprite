@@ -13,6 +13,11 @@ describe('production JavaScript delivery budget', () => {
       `Default controller: ${gzipBytes.controller} gzip bytes exceeds ${budget}`);
   });
 
+  it('keeps the triangle collision consumer within 20 KiB gzip', () => {
+    assert.ok(gzipBytes.triangles <= budget,
+      `Triangle collision: ${gzipBytes.triangles} gzip bytes exceeds ${budget}`);
+  });
+
   it('keeps the full public runtime API consumer within 20 KiB gzip', () => {
     assert.ok(gzipBytes['all-exports'] <= budget,
       `Full runtime API: ${gzipBytes['all-exports']} gzip bytes exceeds ${budget}`);
