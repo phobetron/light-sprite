@@ -1,5 +1,5 @@
 import { boundsSphere, transformBounds } from './bounds';
-import { identityMatrix, lookAtMatrix, multiplyMatrices, perspectiveMatrix } from './math';
+import { assertAffine, assertFloat32, assertPosition, float32, identityMatrix, lookAtMatrix, multiplyMatrices, perspectiveMatrix } from './math';
 import type { Bounds3, Geometry, Mat4, PositionSource, Vec3 } from './types';
 import { snapshotTriangles } from './modelGeometry';
 import { createProgram, readPositions } from './webgl';
@@ -57,19 +57,15 @@ function snapshot(gl: WebGL2RenderingContext, model: ShadowCaster): Snapshot {
 const identity = identityMatrix();
 function worldMatrix(model: ShadowCaster): Mat4 {
   const matrix = typeof model.worldMatrix === 'function' ? model.worldMatrix() : model.worldMatrix ?? identity;
-  if (!matrix || matrix.length !== 16) throw new RangeError('Shadow caster worldMatrix must contain sixteen finite numbers');
-  for (let component = 0; component < 16; component++) {
-    if (!Number.isFinite(matrix[component])) throw new RangeError('Shadow caster worldMatrix must contain sixteen finite numbers');
-  }
-  if (matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0 || matrix[15] !== 1) throw new RangeError('Shadow casters require an affine worldMatrix.');
-  for (let component = 0; component < 16; component++) {
-    if (!Number.isFinite(Math.fround(matrix[component]))) throw new RangeError('Shadow worldMatrix must be representable as finite float32 values.');
-  }
+  assertAffine(matrix);
+  assertFloat32(matrix, 'Shadow worldMatrix');
   return matrix;
 }
-function release(gl: WebGL2RenderingContext, resources: Resources): void {
-  for (const mesh of resources.meshes) { gl.deleteBuffer(mesh.buffer); if (mesh.indexBuffer) gl.deleteBuffer(mesh.indexBuffer); gl.deleteVertexArray(mesh.vao); }
-  gl.deleteTexture(resources.texture); gl.deleteFramebuffer(resources.framebuffer); gl.deleteProgram(resources.program);
+function release(gl: WebGL2RenderingContext, resources: Partial<Resources>): void {
+  for (const mesh of resources.meshes!) { gl.deleteBuffer(mesh.buffer); if (mesh.indexBuffer) gl.deleteBuffer(mesh.indexBuffer); gl.deleteVertexArray(mesh.vao); }
+  if (resources.texture) gl.deleteTexture(resources.texture);
+  if (resources.framebuffer) gl.deleteFramebuffer(resources.framebuffer);
+  if (resources.program) gl.deleteProgram(resources.program);
 }
 
 /** Owns a cached radial-depth cubemap and immutable snapshots of registered triangles. */
@@ -80,7 +76,7 @@ export function createShadowMap(gl: WebGL2RenderingContext, models: readonly Sha
   const maximum = gl.getParameter(gl.MAX_CUBE_MAP_TEXTURE_SIZE) as number;
   if (!Number.isSafeInteger(resolution) || resolution < 1 || resolution > maximum) throw new RangeError('Shadow resolution must be a positive integer within MAX_CUBE_MAP_TEXTURE_SIZE.');
   if (!Number.isSafeInteger(textureUnit) || textureUnit < 0 || textureUnit >= units) throw new RangeError('Shadow textureUnit must be an available fragment texture unit.');
-  if (options.bias !== undefined && (!Number.isFinite(options.bias) || options.bias < 0 || !Number.isFinite(Math.fround(options.bias)))) throw new RangeError('Shadow bias must be a finite nonnegative float32 value.');
+  if (options.bias !== undefined) float32(options.bias, 'Shadow bias', false);
   if (!Number.isFinite(markerRadius) || markerRadius < 0) throw new RangeError('Shadow markerRadius must be finite and nonnegative.');
   const configuredBias = options.bias;
   let snapshots = models.filter(model => model.castsShadow !== false).map(model => snapshot(gl, model));
@@ -140,10 +136,7 @@ export function createShadowMap(gl: WebGL2RenderingContext, models: readonly Sha
       }
       return result as Resources;
     } catch (error) {
-      for (const mesh of result.meshes!) { gl.deleteBuffer(mesh.buffer); if (mesh.indexBuffer) gl.deleteBuffer(mesh.indexBuffer); gl.deleteVertexArray(mesh.vao); }
-      if (result.texture) gl.deleteTexture(result.texture);
-      if (result.framebuffer) gl.deleteFramebuffer(result.framebuffer);
-      if (result.program) gl.deleteProgram(result.program);
+      release(gl, result);
       throw error;
     } finally {
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
@@ -217,8 +210,7 @@ export function createShadowMap(gl: WebGL2RenderingContext, models: readonly Sha
     update(position, enabled = true) {
       assertLive();
       if (lost || gl.isContextLost() || !resources) throw new Error('Cannot update shadow map while the context is lost.');
-      if (!position || position.length !== 3 || !Number.isFinite(position[0]) || !Number.isFinite(position[1]) || !Number.isFinite(position[2])) throw new RangeError('Shadow light position must contain three finite numbers');
-      if (!Number.isFinite(Math.fround(position[0])) || !Number.isFinite(Math.fround(position[1])) || !Number.isFinite(Math.fround(position[2]))) throw new RangeError('Shadow light position must be representable as finite float32 values.');
+      assertPosition(position, 'Shadow light position');
       // Keep a complete texture bound for the shader, but do no geometry passes
       // when shadow comparison or the direct light is disabled. Do not move the
       // cache key: re-enabling must rebuild for the current source position.

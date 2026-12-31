@@ -1,7 +1,7 @@
-import { assertMatrix, assertVec3 } from './math';
+import { assertAffine, assertVec3 } from './math';
 import type { Bounds3, Mat4, PositionSource, Vec3 } from './types';
 
-function assertBounds(bounds: Bounds3): void {
+export function assertBounds(bounds: Bounds3): void {
   if (!bounds) throw new RangeError('Bounds are required');
   assertVec3(bounds.min, 'bounds.min'); assertVec3(bounds.max, 'bounds.max');
   if (bounds.min.some((v, i) => v > bounds.max[i])) throw new RangeError('Bounds min must not exceed max');
@@ -33,8 +33,7 @@ export function computeBounds(source: PositionSource): Bounds3 {
   return { min, max };
 }
 export function transformBounds(bounds: Bounds3, matrix: Mat4): Bounds3 {
-  assertBounds(bounds); assertMatrix(matrix);
-  if (matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0 || matrix[15] !== 1) throw new RangeError('Bounds require an affine matrix');
+  assertBounds(bounds); assertAffine(matrix);
   const positions: number[] = [];
   for (let corner = 0; corner < 8; corner++) {
     const p = [0, 1, 2].map(axis => (corner & (1 << axis)) ? bounds.max[axis] : bounds.min[axis]);

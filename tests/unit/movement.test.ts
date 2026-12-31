@@ -11,7 +11,7 @@ const cube: MovementBounds = { shape: 'cube', center: [0, 0, 0], size: [12, 12, 
 const enclosure = { center: [0, 0, 0] as Vec3, radius: 0.2 };
 const difference = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 function movement(input: Partial<MovementOptions> = {}, obstacles: readonly Bounds3[] = [], origin: Vec3 = [0, 0, 0]): MovementController {
-  return createMovement({ bounds: cube, ...input }, enclosure, origin, obstacles.map(boxObstacle));
+  return createMovement({ bounds: cube, seed: 1, ...input }, enclosure, origin, obstacles.map(boxObstacle));
 }
 function safe(controller: MovementController, bounds: MovementBounds, obstacles: readonly Bounds3[]): void {
   const { center, radius, clearance } = controller.sphere;
@@ -110,19 +110,18 @@ describe('movement safety and curve continuity', () => {
     }
   });
 
-  it('certifies full curves, braking reserves, speed and arc length through many mixed joins', () => {
+  it('certifies full curves, braking reserves, speed and destination spacing through mixed joins', () => {
     const obstacles = [boxObstacle({ min: [0, 0, -2], max: [2, 2, 2] })];
-    const controller = movement({ seed: 9, distance: 0.7 }, obstacles, [-0.5, -0.5, 0]);
+    const controller = movement({ seed: 9, distance: 0.7, stop: { duration: 0 } }, obstacles, [-0.5, -0.5, 0]);
     const pad = movementPadding(cube, enclosure.radius), domain = prepareDomain(cube, enclosure.radius, pad);
     let stops = 0, passes = 0, bends = 0;
     for (let segment = 0; segment < 300; segment++) {
       const plan = controller.plan;
       for (const curve of [plan.curve, plan.tail].filter(value => value !== undefined)) {
         expect(certifyMovementCurve(curve!, domain, obstacles, 1.2 * enclosure.radius + pad)).toBe(true);
-        expect(movementCurveSpeedBound(curve!)).toBeLessThanOrEqual(0.8 + 1e-10);
-        const polygon = curve!.controlPoints.slice(1).reduce((sum, point, i) => sum + Math.hypot(...difference(point, curve!.controlPoints[i])), 0);
-        expect(polygon).toBeLessThanOrEqual(0.7);
+        expect(movementCurveSpeedBound(curve!)).toBeLessThanOrEqual(plan.intent.speed + 1e-10);
       }
+      expect(Math.hypot(...difference(plan.target, plan.curve.controlPoints[0]))).toBeLessThanOrEqual(0.7 + 1e-10);
       const velocity = movementCurveVelocity(plan.curve, plan.curve.duration);
       const endpointSpeed = Math.hypot(...velocity);
       if (plan.stop) { stops++; expect(endpointSpeed).toBeLessThan(1e-10); }
@@ -134,13 +133,14 @@ describe('movement safety and curve continuity', () => {
         const middle = evaluateMovementCurve(plan.curve, plan.curve.duration / 2);
         if (Math.hypot(...difference(middle, plan.curve.controlPoints[0].map((v, i) => (v + plan.target[i]) / 2) as unknown as Vec3)) > 1e-4) bends++;
       }
-      // Advance exactly to the logical transition using reference-time frames.
+      // Advance exactly to the logical transition.
       let remaining = plan.curve.duration - plan.elapsed;
       while (remaining > 0) { const step = Math.min(remaining, 0.25); controller.update(step); remaining -= step; }
       const next = controller.plan;
       const incoming = movementCurveVelocity(next.curve, 0);
       incoming.forEach((value, i) => expect(value).toBeCloseTo(velocity[i], 9));
-      if (!next.fallback) expect(next.target).toEqual(plan.lookahead);
+      // A safety brake abandons the obstructed lookahead and plans from rest.
+      if (!plan.fallback && !next.fallback) expect(next.target).toEqual(plan.lookahead);
       for (const [curve, end] of [[plan.curve, true], [next.curve, false]] as const) {
         const c = curve.controlPoints, i = end ? 3 : 0;
         const acceleration = c[i].map((value, axis) => 20 * (value - 2 * c[i + 1][axis] + c[i + 2][axis]) / curve.duration ** 2);
@@ -163,10 +163,11 @@ describe('movement safety and curve continuity', () => {
     }
     let fallbacks = 0, resumptions = 0;
     for (let seed = 0; seed < 5; seed++) {
-      const controller = movement({ seed, distance: 10, stopProbability: 0 }, walls);
+      const controller = movement({ seed, distance: 10, stop: { probability: 0 } }, walls);
       let previous = controller.plan;
       for (let frame = 0; frame < 3000; frame++) {
-        controller.update(0.25);
+        // A short reserve can begin and end in the same 250 ms update.
+        controller.update(Math.min(0.25, previous.curve.duration - previous.elapsed));
         const current = controller.plan;
         if (current.fallback && !previous.fallback) {
           fallbacks++;
@@ -183,22 +184,313 @@ describe('movement safety and curve continuity', () => {
   });
 });
 
-describe('movement clocks and configuration', () => {
-  it('treats speed as a relative clock multiplier and preserves phase when pace changes', () => {
-    const normal = movement({ speed: 1 }), half = movement({ speed: 0.5 }), double = movement({ speed: 2 });
-    for (let frame = 0; frame < 1000; frame++) {
-      normal.update(0.02);
-      half.update(0.04);
-      double.update(0.01);
+describe('directional influence', () => {
+  const point: Vec3 = [4, 0, 0];
+  const base = { speed: 1, distance: 1, seed: 7, stop: { probability: 0 } };
+
+  it('biases the first destination and the next heading, with linear radius falloff', () => {
+    for (const sign of [-1, 1]) {
+      const full = movement({ ...base, influence: { point, strength: sign } });
+      expect(full.plan.target[0]).toBeCloseTo(sign, 10);
+      expect(full.plan.lookahead[0]).toBeCloseTo(2 * sign, 10);
+      const half = movement({ ...base, influence: { point, strength: sign * 0.5 } });
+      const limited = movement({ ...base, influence: { point, strength: sign, radius: 8 } });
+      expect(half.plan.target).toEqual(limited.plan.target);
+      expect(sign * half.plan.target[0]).toBeGreaterThan(sign * movement(base).plan.target[0]);
     }
-    expect(half.position).toEqual(normal.position);
-    expect(double.position).toEqual(normal.position);
-    const before = normal.plan;
-    normal.setOptions({ speed: 2 });
-    expect(normal.plan).toEqual(before);
-    normal.update(0.01);
-    half.update(0.04);
-    expect(normal.position).toEqual(half.position);
+  });
+
+  it('leaves seeded motion unchanged for zero strength and distant points', () => {
+    const free = movement(base);
+    const zero = movement({ ...base, influence: { point, strength: 0 } });
+    const far = movement(base);
+    far.setOptions({ influence: { point: [50, 0, 0], strength: 1, radius: 1 } }, { transition: 0.1 });
+    for (let i = 0; i < 250; i++) {
+      far.setInfluencePoint([50 + i, 0, 0]);
+      zero.setInfluencePoint([0, i, 0]);
+      for (const c of [free, zero, far]) c.update(0.05);
+      expect(zero.position).toEqual(free.position);
+      expect(far.position).toEqual(free.position);
+    }
+    expect(far.plan).toEqual(free.plan);
+  });
+
+  it('copies points, validates edits atomically and supports clearing the influence', () => {
+    const input: [number, number, number] = [4, 0, 0];
+    const c = movement({ ...base, influence: { point: input, strength: 1 } });
+    input[0] = 0;
+    const snapshot = c.options.influence!;
+    expect(snapshot.point).toEqual(point);
+    (snapshot.point as [number, number, number])[0] = -4;
+    const before = c.plan;
+    for (const strength of [NaN, Infinity, -1.01, 1.01]) {
+      expect(() => c.setOptions({ influence: { point, strength } })).toThrow();
+    }
+    for (const radius of [0, -1, Infinity, NaN]) {
+      expect(() => c.setOptions({ influence: { point, strength: 1, radius } })).toThrow();
+    }
+    expect(() => c.setInfluencePoint([0, 0, NaN])).toThrow();
+    expect(c.options.influence?.point).toEqual(point);
+    expect(c.plan).toEqual(before);
+    c.setOptions({ influence: null }, { transition: 0.1 });
+    c.setInfluencePoint(point);
+    expect(c.options.influence).toBeNull();
+  });
+
+  it('uses the latest point without restarting an active turn or skipping its first frame', () => {
+    const a = movement(base), b = movement(base);
+    for (const c of [a, b]) c.setOptions({ influence: { point, strength: 1 } }, { transition: 0.25 });
+    for (let i = 0; i < 25; i++) {
+      a.setInfluencePoint([0, i + 1, 0]);
+      a.update(0.01);
+      b.update(0.01);
+      expect(Math.hypot(...difference(a.position, b.position))).toBeLessThan(1e-10);
+    }
+    b.setInfluencePoint([0, 25, 0]);
+    const start = a.position;
+    for (let i = 0; i < 20; i++) {
+      const previous = a.position;
+      a.update(0.01); b.update(0.01);
+      expect(Math.hypot(...difference(a.position, previous))).toBeLessThanOrEqual(0.01000001);
+      expect(Math.hypot(...difference(a.position, b.position))).toBeLessThan(1e-9);
+    }
+    expect(a.position[1] - start[1]).toBeGreaterThan(0.1);
+  });
+
+  it('keeps steering finite at coincidence and continuously clear of a wall behind the pointer', () => {
+    const wall = boxObstacle({ min: [0.5, -6, -6], max: [0.6, 6, 6] });
+    const c = movement({ ...base, influence: { point: [0, 0, 0], strength: 1 } }, [wall]);
+    for (let i = 0; i < 600; i++) {
+      c.setInfluencePoint([2, Math.sin(i / 30), Math.cos(i / 30)]);
+      c.update(1 / 60);
+      safe(c, cube, [wall]);
+      expect(c.position[0]).toBeLessThan(0.5 - 1.2 * enclosure.radius);
+    }
+  });
+});
+
+describe('movement clocks and configuration', () => {
+  const open: MovementBounds = { shape: 'sphere', center: [0, 0, 0], radius: 500 };
+  function advance(controller: MovementController, time: number) {
+    while (time > 0) {
+      const dt = Math.min(0.25, time);
+      controller.update(dt);
+      time -= dt;
+    }
+  }
+
+  it('reaches the configured metres per second on a straight cruise at multiple speeds', () => {
+    for (const speed of [0.5, 1, 2, 4]) {
+      const c = movement({ bounds: open, speed, distance: 2, turnAngle: 0, stop: { probability: 0 } });
+      advance(c, c.plan.curve.duration);
+      const start = c.position;
+      advance(c, 0.5);
+      expect(Math.hypot(...difference(c.position, start))).toBeCloseTo(speed / 2, 10);
+    }
+  });
+
+  it.each([0, 30, 90, 150, 180])('honours fixed spacing and a %s degree heading change in open space', turnAngle => {
+    const c = movement({ bounds: open, speed: 1, distance: 2, turnAngle, stop: { probability: 0 } });
+    for (let i = 0; i < 20; i++) {
+      const { target, curve, lookahead, fallback } = c.plan;
+      expect(fallback).toBe(false);
+      const incoming = difference(target, curve.controlPoints[0]);
+      const outgoing = difference(lookahead, target);
+      expect(Math.hypot(...incoming)).toBeCloseTo(2, 10);
+      expect(Math.hypot(...outgoing)).toBeCloseTo(2, 10);
+      const dot = incoming.reduce((sum, value, j) => sum + value * outgoing[j], 0);
+      expect(dot / 4).toBeCloseTo(Math.cos(turnAngle * Math.PI / 180), 10);
+      advance(c, curve.duration);
+      expect(c.plan.target).toEqual(lookahead);
+    }
+  });
+
+  it('resamples speed, spacing, turn angle and pause within the supplied bounds', () => {
+    const c = movement({ bounds: open, speed: [0.5, 1.5], distance: [0.8, 2], turnAngle: [20, 100],
+      stop: { probability: 0.5, duration: [0.2, 0.8] } });
+    const pauses = new Set<number>(), speeds = new Set<number>(), distances = new Set<number>(), angles = new Set<number>();
+    for (let i = 0; i < 100; i++) {
+      const { intent, curve, target, lookahead, fallback } = c.plan;
+      expect(fallback).toBe(false);
+      const a = difference(target, curve.controlPoints[0]), b = difference(lookahead, target);
+      const d = Math.hypot(...a);
+      const degrees = Math.acos(a.reduce((sum, value, j) => sum + value * b[j], 0) / d / Math.hypot(...b)) * 180 / Math.PI;
+      expect(d).toBeCloseTo(intent.distance, 9);
+      expect(d >= 0.8 && d <= 2 && degrees >= 20 && degrees <= 100).toBe(true);
+      expect(intent.speed >= 0.5 && intent.speed <= 1.5).toBe(true);
+      expect(movementCurveSpeedBound(curve)).toBeLessThanOrEqual(intent.speed + 1e-9);
+      speeds.add(intent.speed); distances.add(d); angles.add(degrees);
+      advance(c, curve.duration);
+      if (intent.stop) {
+        expect(intent.pause >= 0.2 && intent.pause <= 0.8).toBe(true);
+        pauses.add(intent.pause);
+        advance(c, intent.pause);
+        expect(Math.hypot(...difference(c.position, target))).toBeLessThan(1e-9);
+      } else expect(intent.pause).toBe(0);
+    }
+    expect(pauses.size).toBeGreaterThan(30);
+    expect(pauses.size).toBeLessThan(70);
+    for (const values of [speeds, distances, angles]) expect(values.size).toBe(100);
+  });
+
+  it('holds for the chosen wall time, freezes on pause and consumes leftover frame time', () => {
+    const c = movement({ bounds: open, speed: 3, stop: { probability: 1, duration: 0.5 } });
+    const { curve, target } = c.plan;
+    advance(c, curve.duration);
+    c.update(0.25);
+    expect(c.position).toEqual(target);
+    expect(c.active).toBe(true);
+    c.setOptions(false);
+    c.update(1);
+    c.setOptions(true);
+    c.update(0.125);
+    expect(c.position).toEqual(target);
+    c.update(0.25);
+    expect(c.plan.elapsed).toBeCloseTo(0.125, 10);
+    expect(c.position).not.toEqual(target);
+  });
+
+  it('detaches nested ranges and preserves the sampled path when a snapshot is reapplied', () => {
+    const speed: [number, number] = [0.45, 0.8], duration: [number, number] = [0.2, 0.8];
+    const c = movement({ speed, stop: { duration } }), control = movement();
+    speed[0] = 0;
+    duration[0] = 20;
+    expect(c.options).toEqual(control.options);
+    for (let frame = 0; frame < 1000; frame++) {
+      c.setOptions(c.options);
+      c.update(1 / 60);
+      control.update(1 / 60);
+      expect(c.position).toEqual(control.position);
+    }
+    c.setOptions({ stop: { probability: 0 } });
+    expect(c.options.stop).toEqual({ probability: 0, duration: [0.2, 0.8] });
+  });
+
+  it('bounds travel at extreme speeds with short strides and continuous straight joins', () => {
+    const c = movement({ distance: 0.01, speed: 100, turnAngle: 0, stop: { probability: 0 } });
+    for (let i = 0; i < 10; i++) {
+      const { curve, target } = c.plan;
+      for (const point of curve.controlPoints) {
+        expect(Math.hypot(...difference(point, target))).toBeLessThanOrEqual(0.01 + 1e-10);
+      }
+      advance(c, curve.duration);
+    }
+  });
+
+  it('keeps ongoing motion intact through repeated inputs and applies edits on the following leg', () => {
+    const config = { bounds: open, speed: 0.5, distance: 1, turnAngle: 60, stop: { probability: 0 } };
+    const a = movement(config), b = movement(config);
+    for (let i = 0; i < 600; i++) {
+      a.setOptions(config);
+      a.update(1 / 60);
+      b.update(1 / 60);
+      expect(a.position).toEqual(b.position);
+    }
+    const before = a.plan;
+    a.setOptions({ speed: 1, distance: 1.5, turnAngle: 45, stop: { probability: 1 } });
+    expect(a.plan).toEqual(before);
+    advance(a, before.curve.duration - before.elapsed);
+    expect(a.plan.intent).toMatchObject({ speed: 1, distance: 1.5, stop: true });
+    expect(a.plan.curve.controlPoints[0]).toEqual(before.target);
+  });
+
+  it('ramps speed mid-leg, preserves momentum on retarget and ignores identical reactive inputs', () => {
+    const c = movement({ bounds: open, speed: 1, distance: 4, turnAngle: 0, stop: { probability: 0 } });
+    advance(c, c.plan.curve.duration);
+    const start = c.position;
+    c.setOptions({ speed: 3 }, { transition: 0.5 });
+    expect(c.position).toEqual(start);
+    advance(c, 0.25);
+    // Integral of smoothstep over the first half is 3/32.
+    expect(Math.hypot(...difference(c.position, start))).toBeCloseTo(0.34375, 9);
+    const middle = c.position;
+    c.setOptions({ speed: 0.5 }, { transition: 0.25 });
+    c.update(0.00001);
+    expect(Math.hypot(...difference(c.position, middle)) / 0.00001).toBeCloseTo(2, 6);
+    c.setOptions({ speed: 0.5 }, { transition: 0.25 });
+    c.update(0.24999);
+    expect(Math.hypot(...difference(c.position, middle))).toBeCloseTo(0.3125, 9);
+    const end = c.position;
+    c.update(0.1);
+    expect(Math.hypot(...difference(c.position, end))).toBeCloseTo(0.05, 9);
+  });
+
+  it('brakes to a pause and starts again from rest, with immediate pause preserving a transition', () => {
+    const c = movement({ bounds: open, speed: 2, turnAngle: 0, stop: { probability: 0 } });
+    advance(c, c.plan.curve.duration);
+    const start = c.position;
+    c.setOptions(false, { transition: 0.25 });
+    expect(c.active).toBe(true);
+    expect(c.options.enabled).toBe(false);
+    c.update(0.25);
+    expect(c.active).toBe(false);
+    expect(Math.hypot(...difference(c.position, start))).toBeCloseTo(0.25, 9);
+    const stopped = c.position;
+    c.update(0.25);
+    expect(c.position).toEqual(stopped);
+    c.setOptions(true, { transition: 0.25 });
+    c.update(0.125);
+    c.setOptions(false);
+    const frozen = c.position;
+    c.update(0.25);
+    expect(c.position).toEqual(frozen);
+    c.setOptions(true);
+    c.update(0.125);
+    expect(Math.hypot(...difference(c.position, stopped))).toBeCloseTo(0.25, 9);
+  });
+
+  it('interrupts a long intentional stop and accounts for time after the transition', () => {
+    const c = movement({ bounds: open, speed: 1, turnAngle: 0, stop: { probability: 1, duration: 30 } });
+    advance(c, c.plan.curve.duration + 1);
+    const start = c.position;
+    c.setOptions({ speed: 2, stop: { probability: 0 } }, { transition: 0.125 });
+    c.update(0.25);
+    expect(Math.hypot(...difference(c.position, start))).toBeCloseTo(0.375, 9);
+    c.setOptions({ speed: 4 }, { transition: 0 });
+    expect(c.plan.intent.speed).toBe(4);
+  });
+
+  it('rejects invalid changes atomically and follows the same path across transition frame rates', () => {
+    const a = movement({ bounds: open }), b = movement({ bounds: open });
+    for (const c of [a, b]) {
+      c.update(0.2);
+      c.setOptions({ speed: [1, 2], turnAngle: 60 }, { transition: 0.3 });
+    }
+    for (const transition of [-1, NaN, Infinity]) expect(() => a.setOptions({ speed: 0.1 }, { transition })).toThrow();
+    expect(() => a.setOptions({ speed: -1 }, { transition: 0.3 })).toThrow();
+    for (let i = 0; i < 100; i++) {
+      a.update(0.125);
+      for (let j = 0; j < 8; j++) b.update(1 / 64);
+      expect(Math.hypot(...difference(a.position, b.position))).toBeLessThan(1e-9);
+    }
+  });
+
+  it('recertifies the entire pending transition when an obstacle moves into its middle', () => {
+    const c = movement({ bounds: open, speed: 1, distance: 5, turnAngle: 0, stop: { probability: 0 } });
+    advance(c, c.plan.curve.duration);
+    c.setOptions({ speed: 3 }, { transition: 1 });
+    const start = c.position;
+    const end = c.plan.curve.controlPoints[0];
+    const center = start.map((x, i) => (x + end[i]) / 2);
+    const obstacle = boxObstacle({ min: center.map(x => x - 0.05) as unknown as Vec3,
+      max: center.map(x => x + 0.05) as unknown as Vec3 });
+    expect(() => c.setObstacles([obstacle])).toThrow(/certify/);
+    expect(c.position).toEqual(start);
+    advance(c, 1);
+    expect(Math.hypot(...difference(c.position, end))).toBeLessThan(1e-9);
+  });
+
+  it('keeps rapid transitions and reversals within the domain and clear of triangle obstacles', () => {
+    const wall = boxObstacle({ min: [0.5, -6, -6], max: [0.6, 6, 6] });
+    const c = movement({ speed: 2 }, [wall]);
+    for (let i = 0; i < 500; i++) {
+      c.setOptions({ speed: i % 2 ? 0.5 : 6, turnAngle: i % 2 ? 0 : 160 }, { transition: 0.6 });
+      for (let j = 0; j < 8; j++) {
+        c.update(1 / 60);
+        safe(c, cube, [wall]);
+        expect(c.position[0]).toBeLessThan(0.5 - 1.2 * enclosure.radius);
+      }
+    }
   });
 
   it('preserves targets, kinematics and randomness during harmless obstacle refresh', () => {
@@ -243,9 +535,9 @@ describe('movement clocks and configuration', () => {
   });
 
   it('caps discarded excess time and pauses/resumes without losing options', () => {
-    const a = movement({ seed: 78, maxDeltaSeconds: 0.1 }), b = movement({ seed: 78, maxDeltaSeconds: 0.1 });
+    const a = movement({ seed: 78, speed: 2 }), b = movement({ seed: 78, speed: 2 });
     a.update(1000000);
-    b.update(0.1);
+    b.update(0.25);
     expect(a.position).toEqual(b.position);
     const options = a.options, position = a.position;
     a.setOptions(false);
@@ -260,7 +552,12 @@ describe('movement clocks and configuration', () => {
   });
 
   it('rejects malformed configuration and invalid poses atomically', () => {
-    for (const options of [{ speed: 0 }, { speed: Number.MIN_VALUE }, { distance: -1 }, { seed: -1 }, { seed: 0.5 }, { seed: 0x100000000 }, { maxDeltaSeconds: 0 }, { maxDeltaSeconds: 1.1 }, { bounds: { shape: 'sphere' as const, center: [0, 0, 0] as Vec3, radius: 0.2 } }]) expect(() => movement(options)).toThrow();
+    for (const invalid of [{ speed: [0, 1] }, { speed: [1, Infinity] }, { distance: [0.00000001, 2] },
+      { distance: [2, 1] }, { turnAngle: [-1, 45] }, { turnAngle: [20, 181] }, { stop: { duration: [1, 1] } },
+      { stop: { probability: -0.01 } }, { stop: null }] as unknown as Partial<MovementOptions>[]) {
+      expect(() => movement(invalid)).toThrow();
+    }
+    for (const options of [{ speed: 0 }, { speed: Number.MIN_VALUE }, { distance: -1 }, { seed: -1 }, { seed: 0.5 }, { seed: 0x100000000 }, { turnAngle: -1 }, { turnAngle: 181 }, { stop: { probability: 1.1 } }, { stop: { duration: -1 } }, { bounds: { shape: 'sphere' as const, center: [0, 0, 0] as Vec3, radius: 0.2 } }]) expect(() => movement(options)).toThrow();
     expect(() => movement({}, [], [6, 0, 0])).toThrow();
     expect(() => movement({}, [{ min: [-0.1, -0.1, -0.1], max: [0.1, 0.1, 0.1] }])).toThrow();
     const a = movement(), control = movement();
@@ -299,7 +596,7 @@ describe('movement precision and transactional setters', () => {
     const bounds: MovementBounds = { shape: 'cube', center: [0, 0, 0], size: [10, 10, 10] };
     const origin: Vec3 = [4.799995231628417, 0, 0];
     for (const seed of [11, 26, 39]) {
-      const controller = createMovement({ bounds, seed, stopProbability: 0 }, enclosure, origin, []);
+      const controller = createMovement({ bounds, seed, stop: { probability: 0 } }, enclosure, origin, []);
       controller.update(0.25);
       expect(controller.position[0]).toBeLessThan(origin[0]);
       for (let frame = 0; frame < 1000; frame++) { controller.update(0.025); safe(controller, bounds, []); }
@@ -311,7 +608,7 @@ describe('movement precision and transactional setters', () => {
     const bounds: MovementBounds = { shape: 'cube', center: [0, 0, 0], size: [size, size, size] };
     const local = { center: [1e6, 1e6, 1e6] as Vec3, radius: 0.2 };
     const origin: Vec3 = [-1e6, -1e6, -1e6];
-    const controller = createMovement({ bounds, seed: 9, stopProbability: 0 }, local, origin, []);
+    const controller = createMovement({ bounds, seed: 9, stop: { probability: 0 } }, local, origin, []);
     expect(controller.plan.fallback).toBe(true);
     expect(controller.plan.stop).toBe(true);
     expect(controller.plan.restart).toBeDefined();
@@ -320,7 +617,7 @@ describe('movement precision and transactional setters', () => {
     controller.setPosition(origin);
     expect(controller.plan.fallback).toBe(true);
     controller.setOptions({ seed: 8 });
-    controller.setOptions({ seed: 9, stopProbability: 0 });
+    controller.setOptions({ seed: 9, stop: { probability: 0 } });
     expect(controller.plan.fallback).toBe(true);
   });
 
@@ -360,8 +657,8 @@ describe('movement precision and transactional setters', () => {
     }
     for (const setter of ['options', 'position', 'obstacles'] as const) {
       const field = setter === 'position' ? pocket([4, 4, 4]).map(boxObstacle) : [];
-      const controller = createMovement({ bounds, distance: 4 }, local, origin, field);
-      const twin = createMovement({ bounds, distance: 4 }, local, origin, field);
+      const controller = createMovement({ bounds, seed: 1, distance: 4 }, local, origin, field);
+      const twin = createMovement({ bounds, seed: 1, distance: 4 }, local, origin, field);
       controller.update(0.1);
       twin.update(0.1);
       const currentCenter = controller.sphere.center;

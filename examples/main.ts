@@ -2,7 +2,7 @@ import {
   createLightSpriteGroup, createLightSpriteMaterial, createProgram, identityMatrix,
   lookAtMatrix, multiplyMatrices, perspectiveMatrix, translationMatrix,
 } from '../src/index';
-import type { Geometry, Mat4, LightSpriteGroup, LightSpriteSnapshot, LightSpriteMaterial } from '../src/index';
+import type { FlickerOptions, Geometry, Mat4, LightSpriteGroup, LightSpriteSnapshot, LightSpriteMaterial, MovementOptions, Range, Vec3 } from '../src/index';
 import { createLightBuffer } from './lightBuffer';
 import { CAMERA_TARGET, OrbitCamera } from './orbitCamera';
 import {
@@ -22,19 +22,54 @@ const shadowToggle = document.querySelector<HTMLInputElement>('#shadows')!;
 const glowToggle = document.querySelector<HTMLInputElement>('#glow')!;
 const flickerToggle = document.querySelector<HTMLInputElement>('#flicker')!;
 const movementToggle = document.querySelector<HTMLInputElement>('#movement')!;
-const movementSpeed = document.querySelector<HTMLInputElement>('#movement-speed')!;
-const movementVariation = document.querySelector<HTMLInputElement>('#movement-variation')!;
-const movementStops = document.querySelector<HTMLInputElement>('#movement-stops')!;
-const movementInputs = [movementSpeed, movementVariation, movementStops];
+const pointerSettings = document.querySelector<HTMLFieldSetElement>('#pointer-settings')!;
+const pointerStrength = document.querySelector<HTMLInputElement>('#pointer-strength')!;
+const pointerStrengthValue = document.querySelector<HTMLOutputElement>('#pointer-strength-value')!;
+const pointerRadius = document.querySelector<HTMLInputElement>('#pointer-radius')!;
+const pointerError = document.querySelector<HTMLParagraphElement>('#pointer-error')!;
+const pointerTarget = document.querySelector<HTMLSpanElement>('#pointer-target')!;
+const stimulusButton = document.querySelector<HTMLButtonElement>('#stimulus')!;
+const stimulusStatus = document.querySelector<HTMLSpanElement>('#stimulus-status')!;
+const movementTransition = document.querySelector<HTMLInputElement>('#movement-transition')!;
+const flickerTransition = document.querySelector<HTMLInputElement>('#flicker-transition')!;
+const transitionInputs = [movementTransition, flickerTransition];
+const alertFlicker: FlickerOptions = {
+  depth: 0.82, dimDuration: 0.11, recoveryDuration: 0.26, steadyDuration: 0.03,
+  burst: { probability: 0 },
+};
 const resetMarkerButton = document.querySelector<HTMLButtonElement>('#reset-marker')!;
 const glowRadius = document.querySelector<HTMLInputElement>('#glow-radius')!;
 const glowIntensity = document.querySelector<HTMLInputElement>('#glow-intensity')!;
-const flickerDepth = document.querySelector<HTMLInputElement>('#flicker-depth')!;
-const flickerSpeed = document.querySelector<HTMLInputElement>('#flicker-speed')!;
-const intervals = document.querySelector<HTMLInputElement>('#flicker-intervals')!;
-const steadyMin = document.querySelector<HTMLInputElement>('#steady-min')!;
-const steadyMax = document.querySelector<HTMLInputElement>('#steady-max')!;
-const effectInputs = [glowRadius, glowIntensity, flickerDepth, flickerSpeed, intervals, steadyMin, steadyMax];
+const glowInputs = [glowRadius, glowIntensity];
+const flickerSettings = document.querySelector<HTMLFieldSetElement>('#flicker-settings')!;
+const flickerError = document.querySelector<HTMLParagraphElement>('#flicker-error')!;
+const burstProbability = document.querySelector<HTMLInputElement>('#burst-probability')!;
+const flickerSeed = document.querySelector<HTMLInputElement>('#flicker-seed')!;
+const flickerRanges = [
+  rangeInput('flicker-depth', 100),
+  rangeInput('flicker-dim', 1, 'seconds'),
+  rangeInput('flicker-recovery', 1, 'seconds'),
+  rangeInput('flicker-steady', 1, 'seconds'),
+  rangeInput('burst-count'),
+  rangeInput('burst-interval', 1, 'seconds'),
+];
+let flickerOptions: FlickerOptions = {};
+const movementSettings = document.querySelector<HTMLFieldSetElement>('#movement-settings')!;
+const movementError = document.querySelector<HTMLParagraphElement>('#movement-error')!;
+const stopProbability = document.querySelector<HTMLInputElement>('#movement-probability')!;
+const movementSeed = document.querySelector<HTMLInputElement>('#movement-seed')!;
+const movementRanges = [
+  rangeInput('movement-speed', 1, 'positive'),
+  rangeInput('movement-distance', 1, 'positive'),
+  rangeInput('movement-angle'),
+  rangeInput('movement-duration', 1, 'seconds'),
+];
+type DemoMovementOptions = Omit<MovementOptions, 'bounds' | 'influence'>;
+type Influence = NonNullable<MovementOptions['influence']>;
+let movementOptions: DemoMovementOptions = {
+  speed: [0.45, 0.8], distance: [0.8, 2], turnAngle: [20, 110],
+  stop: { probability: 0.25, duration: [0.2, 0.8] },
+};
 const resetButton = document.querySelector<HTMLButtonElement>('#reset-view')!;
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const camera = new OrbitCamera();
@@ -81,8 +116,11 @@ void main() {
 interface Mesh { vao: WebGLVertexArrayObject; count: number; }
 interface Renderer {
   draw(viewProjection: Mat4, deltaSeconds: number): void;
-  configureEffects(): void;
-  configureMovement(): void;
+  configureGlow(): void;
+  configureFlicker(): void;
+  configureMovement(options: boolean | DemoMovementOptions): void;
+  configureStimulus(active: boolean): void;
+  configureInfluence(next: Influence | null): void;
   setCount(count: number): void;
   resetMarkers(): void;
   readonly animated: boolean;
@@ -92,29 +130,95 @@ interface Renderer {
 function syncEffectLabels(): void {
   document.querySelector<HTMLOutputElement>('#glow-radius-value')!.value = `${glowRadius.value} cm`;
   document.querySelector<HTMLOutputElement>('#glow-intensity-value')!.value = Number(glowIntensity.value).toFixed(1);
-  document.querySelector<HTMLOutputElement>('#flicker-depth-value')!.value = `${flickerDepth.value}%`;
-  document.querySelector<HTMLOutputElement>('#flicker-speed-value')!.value = `${flickerSpeed.value}/s`;
-  document.querySelector<HTMLOutputElement>('#steady-min-value')!.value = `${steadyMin.value} s`;
-  document.querySelector<HTMLOutputElement>('#steady-max-value')!.value = `${steadyMax.value} s`;
   glowRadius.disabled = glowIntensity.disabled = !glowToggle.checked;
-  flickerDepth.disabled = flickerSpeed.disabled = intervals.disabled = !flickerToggle.checked;
-  steadyMin.disabled = steadyMax.disabled = !flickerToggle.checked || !intervals.checked;
-  document.querySelector<HTMLOutputElement>('#movement-speed-value')!.value = `${Number(movementSpeed.value).toFixed(2)}×`;
-  document.querySelector<HTMLOutputElement>('#movement-variation-value')!.value = `${movementVariation.value}%`;
-  document.querySelector<HTMLOutputElement>('#movement-stops-value')!.value = `${movementStops.value}%`;
-  movementInputs.forEach(input => { input.disabled = !movementToggle.checked; });
+  flickerSettings.disabled = !flickerToggle.checked;
+  movementSettings.disabled = !movementToggle.checked;
+}
+
+function rangeInput(id: string, scale = 1, precision?: 'positive' | 'seconds') {
+  return {
+    min: document.querySelector<HTMLInputElement>(`#${id}-min`)!,
+    max: document.querySelector<HTMLInputElement>(`#${id}-max`)!,
+    scale, precision,
+  };
+}
+
+function rangeError(settings: HTMLFieldSetElement, ranges: ReturnType<typeof rangeInput>[]): string {
+  const invalid = settings.querySelector<HTMLInputElement>('input:invalid');
+  if (invalid) {
+    const label = invalid.getAttribute('aria-label') ?? invalid.labels?.[0]?.textContent;
+    return `${label}. ${invalid.validationMessage}`;
+  }
+  for (const { min, max, scale, precision } of ranges) {
+    const label = min.labels?.[0]?.textContent;
+    if (max.value && max.valueAsNumber / scale <= min.valueAsNumber / scale) {
+      return `Enter a larger maximum for ${label}, or leave it blank.`;
+    }
+    const bounds = max.value ? [min.valueAsNumber, max.valueAsNumber] : [min.valueAsNumber];
+    if (precision === 'positive' && bounds.some(value => Math.fround(value) <= 0 || !Number.isFinite(Math.fround(value)))) {
+      return `Enter a positive value within the supported range for ${label}.`;
+    }
+    if (precision === 'seconds' && bounds.some(value => value > 0 && (!Number.isFinite(Math.fround(value)) || Math.fround(value) === 0))) {
+      return `Enter a smaller or less precise time for ${label}.`;
+    }
+  }
+  return '';
+}
+
+function readRange({ min, max, scale }: ReturnType<typeof rangeInput>): Range {
+  const minimum = min.valueAsNumber / scale;
+  return max.value ? [minimum, max.valueAsNumber / scale] : minimum;
+}
+
+function readMovementSettings(): DemoMovementOptions | string {
+  const error = rangeError(movementSettings, movementRanges);
+  if (error) return error;
+  const [speed, distance, turnAngle, duration] = movementRanges.map(readRange);
+  return {
+    speed, distance, turnAngle,
+    stop: { probability: stopProbability.valueAsNumber / 100, duration },
+    ...(movementSeed.value ? { seed: movementSeed.valueAsNumber } : {}),
+  };
+}
+
+function readFlickerSettings(): string {
+  const error = rangeError(flickerSettings, flickerRanges);
+  if (error) return error;
+  const [depth, dimDuration, recoveryDuration, steadyDuration, count, interval] = flickerRanges.map(readRange);
+  if (dimDuration === 0 && recoveryDuration === 0) {
+    return 'Dim and recovery times cannot both be fixed at zero.';
+  }
+  flickerOptions = {
+    depth, dimDuration, recoveryDuration, steadyDuration,
+    burst: { probability: burstProbability.valueAsNumber / 100, count, interval },
+    ...(flickerSeed.value ? { seed: flickerSeed.valueAsNumber } : {}),
+  };
+  return '';
+}
+
+function alertMovement(): DemoMovementOptions {
+  const speed = movementOptions.speed ?? 0.8;
+  const maximum = typeof speed === 'number' ? speed : speed[1];
+  return {
+    ...movementOptions,
+    speed: Math.max(2.4, Number.isFinite(Math.fround(maximum * 3)) ? maximum * 3 : maximum),
+    stop: { ...movementOptions.stop, probability: 0 },
+  };
 }
 
 function syncCount(): void {
   countOutput.value = spriteCount === 1 ? '1 sprite' : `${spriteCount} sprites`;
   resetMarkerButton.textContent = spriteCount === 1 ? 'Reset marker' : 'Reset markers';
-  removeButton.disabled = resetMarkerButton.disabled = spriteCount === 0;
+  removeButton.disabled = resetMarkerButton.disabled = stimulusButton.disabled = spriteCount === 0;
 }
 
 function disableControls(disabled: boolean): void {
-  for (const control of [addButton, removeButton, lightToggle, shadowToggle, glowToggle, flickerToggle, movementToggle, resetButton, resetMarkerButton]) control.disabled = disabled;
-  if (disabled) [...effectInputs, ...movementInputs].forEach(input => { input.disabled = true; });
-  else { syncCount(); syncEffectLabels(); }
+  pointerSettings.disabled = disabled;
+  for (const control of [addButton, removeButton, lightToggle, shadowToggle, glowToggle, flickerToggle, movementToggle, resetButton, resetMarkerButton, stimulusButton, ...transitionInputs]) control.disabled = disabled;
+  if (disabled) {
+    glowInputs.forEach(input => { input.disabled = true; });
+    flickerSettings.disabled = movementSettings.disabled = true;
+  } else { syncCount(); syncEffectLabels(); }
 }
 
 function createRenderer(context: WebGL2RenderingContext): Renderer {
@@ -164,17 +268,18 @@ function createRenderer(context: WebGL2RenderingContext): Renderer {
     });
     sprites = group;
     const members: LightSpriteSnapshot[] = [];
+    let reacting = false;
+    let influence: Influence | null = null;
+    let influenceNeedsReset = false;
+    const influenceTransition = { transition: 0.15 };
     const glow = () => glowToggle.checked ? { radius: Number(glowRadius.value) / 100, intensity: Number(glowIntensity.value) } : false;
-    const flicker = () => flickerToggle.checked ? {
-      depth: Number(flickerDepth.value) / 100,
-      speed: Number(flickerSpeed.value),
-      steadyDuration: intervals.checked ? [steadyMin.valueAsNumber, steadyMax.valueAsNumber] as const : null,
-    } : false;
-    const motion = () => ({
-      speed: Number(movementSpeed.value),
-      speedVariation: Number(movementVariation.value) / 100,
-      stopProbability: Number(movementStops.value) / 100,
-    });
+    const flicker = () => flickerToggle.checked ? flickerOptions : false;
+    const applyStimulus = (member: LightSpriteSnapshot) => {
+      if (movementToggle.checked) {
+        member.setMovement(reacting ? alertMovement() : movementOptions, { transition: movementTransition.valueAsNumber });
+      }
+      member.setFlicker(reacting ? alertFlicker : flicker(), { transition: flickerTransition.valueAsNumber });
+    };
     const setCount = (count: number) => {
       while (members.length > count) members.pop()!.dispose();
       while (members.length < count) {
@@ -182,31 +287,15 @@ function createRenderer(context: WebGL2RenderingContext): Renderer {
           position: markerStart(members.length),
           light: { intensity: LIGHT_INTENSITY, range: 8 },
           glow: glow(), flicker: flicker(),
-          movement: { bounds: MOVEMENT_BOUNDS, ...motion() },
+          movement: { bounds: MOVEMENT_BOUNDS, ...movementOptions },
         });
         if (!movementToggle.checked) member.setMovement(false);
+        if (reacting) applyStimulus(member);
+        if (influence) member.setMovement({ influence }, influenceTransition);
         members.push(member);
       }
     };
     setCount(spriteCount);
-    const configureEffects = () => {
-      for (const member of group) {
-        member.setGlow(glow());
-        member.setFlicker(flicker());
-      }
-      syncEffectLabels();
-    };
-    const configureMovement = () => {
-      const configuration = motion();
-      for (const member of group) {
-        const current = member.movement;
-        const samePlanOptions = current?.speedVariation === configuration.speedVariation && current.stopProbability === configuration.stopProbability;
-        member.setMovement(movementToggle.checked
-          ? samePlanOptions ? { speed: configuration.speed } : configuration
-          : false);
-      }
-      syncEffectLabels();
-    };
     const surfaceProgram = createProgram(context, vertexSource, fragmentSource(group.lightingGLSL));
     program = surfaceProgram;
     const worldLocation = context.getUniformLocation(surfaceProgram, 'world');
@@ -236,8 +325,41 @@ function createRenderer(context: WebGL2RenderingContext): Renderer {
     };
     return {
       dispose,
-      configureEffects,
-      configureMovement,
+      configureGlow() {
+        const options = glow();
+        for (const member of group) member.setGlow(options);
+      },
+      configureFlicker() {
+        if (reacting) return;
+        const options = flicker();
+        for (const member of group) member.setFlicker(options);
+      },
+      configureMovement(options) {
+        if (options === false && influenceNeedsReset) {
+          for (const member of members) member.setMovement({ influence: null });
+          influence = null;
+          influenceNeedsReset = false;
+        }
+        const next = reacting && options !== false ? alertMovement() : options;
+        for (const member of group) member.setMovement(next);
+      },
+      configureStimulus(active) {
+        reacting = active;
+        for (const member of group) applyStimulus(member);
+      },
+      configureInfluence(next) {
+        if (!movementToggle.checked || (!next && !influence)) return;
+        const previous = influence;
+        if (next && previous && next.strength === previous.strength && next.radius === previous.radius) {
+          if (next.point.some((coordinate, axis) => coordinate !== previous.point[axis])) {
+            for (const member of members) member.setInfluencePoint(next.point);
+          }
+        } else {
+          for (const member of members) member.setMovement({ influence: next }, influenceTransition);
+        }
+        influence = next;
+        influenceNeedsReset ||= next !== null;
+      },
       setCount,
       resetMarkers() { members.forEach((member, index) => member.setPosition(markerStart(index))); },
       get animated() { return members.some(member => member.isFlickering || member.isMoving); },
@@ -302,6 +424,10 @@ if (!gl) {
   let suspended = false;
   let lastTime: number | undefined;
   let pointer: { id: number; x: number; y: number } | undefined;
+  let hover: { x: number; y: number } | undefined;
+  let influenceDirty = false;
+  let influenceSettings: Omit<Influence, 'point'> | null = null;
+  let stimulusHold: { pointerId: number } | { key: string } | undefined;
 
   let sampleStart: number | undefined;
   let frameCount = 0;
@@ -324,13 +450,46 @@ if (!gl) {
     frameCount = 0;
   };
 
+  const hidePointerTarget = () => {
+    canvas.removeAttribute('data-influence');
+    pointerTarget.hidden = true;
+  };
+  const clearInfluence = () => {
+    renderer?.configureInfluence(null);
+    hidePointerTarget();
+  };
+  const updateInfluence = (rect: DOMRect, projection: Mat4, view: Mat4) => {
+    influenceDirty = false;
+    if (!hover || !influenceSettings || !movementToggle.checked || pointer || spriteCount === 0 ||
+        !rect.width || !rect.height || document.elementFromPoint(hover.x, hover.y) !== canvas) {
+      clearInfluence();
+      return;
+    }
+    const x = hover.x - rect.left;
+    const y = hover.y - rect.top;
+    // Unproject onto the view plane through the orbit target using the same
+    // perspective scales and world-space camera axes as the renderer.
+    const depth = camera.distance;
+    const horizontal = (2 * x / rect.width - 1) * depth / projection[0];
+    const vertical = (1 - 2 * y / rect.height) * depth / projection[5];
+    const point: Vec3 = [
+      CAMERA_TARGET[0] + horizontal * view[0] + vertical * view[1],
+      CAMERA_TARGET[1] + horizontal * view[4] + vertical * view[5],
+      CAMERA_TARGET[2] + horizontal * view[8] + vertical * view[9],
+    ];
+    renderer?.configureInfluence({ ...influenceSettings, point });
+    pointerTarget.style.left = `${x}px`;
+    pointerTarget.style.top = `${y}px`;
+    pointerTarget.dataset.mode = influenceSettings.strength > 0 ? 'attract' : 'repel';
+    pointerTarget.hidden = false;
+    canvas.setAttribute('data-influence', '');
+  };
   const redraw = () => {
     if (frame || suspended || document.hidden || !renderer || context.isContextLost()) return;
     frame = requestAnimationFrame(timestamp => {
       frame = 0;
       if (suspended || document.hidden || !renderer || context.isContextLost()) { lastTime = undefined; return; }
       const deltaSeconds = lastTime === undefined ? 0 : Math.max(0, (timestamp - lastTime) / 1000);
-      lastTime = renderer.animated ? timestamp : undefined;
       const rect = canvas.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
       const width = Math.max(1, Math.round(rect.width * ratio));
@@ -341,19 +500,68 @@ if (!gl) {
         resetFPS();
       }
       const projection = perspectiveMatrix(Math.PI / 4, width / height, 0.1, 100);
-      renderer.draw(multiplyMatrices(projection, lookAtMatrix(camera.eye, CAMERA_TARGET)), deltaSeconds);
+      const view = lookAtMatrix(camera.eye, CAMERA_TARGET);
+      if (influenceDirty) updateInfluence(rect, projection, view);
+      renderer.draw(multiplyMatrices(projection, view), deltaSeconds);
       if (renderer.animated) {
+        lastTime = timestamp;
         recordFrame(timestamp);
         redraw();
+      } else {
+        // A release can finish the last fade during this draw. The next
+        // stimulus starts its own clock, without counting the idle time.
+        lastTime = undefined;
+        resetFPS();
       }
     });
   };
+  const refreshInfluence = () => {
+    if (hover && influenceSettings && movementToggle.checked && spriteCount > 0) {
+      influenceDirty = true;
+      redraw();
+    }
+  };
+  const forgetPointer = () => {
+    hover = undefined;
+    influenceDirty = false;
+    clearInfluence();
+  };
+  const trackMouse = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse' || event.buttons !== 0 || pointer) return;
+    hover = { x: event.clientX, y: event.clientY };
+    refreshInfluence();
+  };
+  const readInfluenceSettings = () => {
+    const mode = pointerSettings.querySelector<HTMLInputElement>('input[name="pointer-mode"]:checked')?.value;
+    const radius = pointerRadius.value ? pointerRadius.valueAsNumber : undefined;
+    const invalid = !pointerRadius.validity.valid ||
+      (radius !== undefined && (!Number.isFinite(Math.fround(radius)) || Math.fround(radius) <= 0));
+    pointerError.textContent = invalid ? 'Enter a positive radius or leave it blank.' : '';
+    if (invalid) pointerRadius.setAttribute('aria-invalid', 'true');
+    else pointerRadius.removeAttribute('aria-invalid');
+    pointerStrengthValue.value = `${pointerStrength.value}%`;
+    influenceSettings = invalid || !mode || mode === 'off' ? null : {
+      strength: (mode === 'attract' ? 1 : -1) * pointerStrength.valueAsNumber / 100,
+      ...(radius === undefined ? {} : { radius }),
+    };
+    if (!influenceSettings) clearInfluence();
+    else refreshInfluence();
+  };
+  pointerSettings.addEventListener('input', readInfluenceSettings);
   const boot = () => {
     if (suspended || context.isContextLost() || renderer) return;
     try {
+      syncEffectLabels();
+      if (flickerToggle.checked) flickerError.textContent = readFlickerSettings();
+      if (movementToggle.checked) {
+        const options = readMovementSettings();
+        movementError.textContent = typeof options === 'string' ? options : '';
+        if (typeof options !== 'string') movementOptions = options;
+      }
       renderer = createRenderer(context);
       status.textContent = '';
       disableControls(false);
+      readInfluenceSettings();
       redraw();
     } catch (error) {
       console.error(error);
@@ -362,6 +570,10 @@ if (!gl) {
     }
   };
   const stop = () => {
+    endStimulus();
+    hover = undefined;
+    influenceDirty = false;
+    hidePointerTarget();
     cancelAnimationFrame(frame);
     frame = 0;
     lastTime = undefined;
@@ -378,15 +590,19 @@ if (!gl) {
     if (pointer?.id !== event.pointerId) return;
     pointer = undefined;
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    if (event.type === 'pointerup') trackMouse(event);
   };
+  canvas.addEventListener('pointerenter', trackMouse);
+  canvas.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') forgetPointer(); });
   canvas.addEventListener('pointerdown', event => {
     if (pointer || !event.isPrimary || event.button !== 0) return;
+    forgetPointer();
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
   });
   canvas.addEventListener('pointermove', event => {
-    if (pointer?.id !== event.pointerId) return;
+    if (pointer?.id !== event.pointerId) { trackMouse(event); return; }
     camera.orbit(event.clientX - pointer.x, event.clientY - pointer.y);
     pointer.x = event.clientX;
     pointer.y = event.clientY;
@@ -403,48 +619,126 @@ if (!gl) {
     if (!delta) return;
     event.preventDefault();
     camera.orbit(...delta);
+    refreshInfluence();
     redraw();
   });
-  resetButton.addEventListener('click', () => { camera.reset(); redraw(); });
+  resetButton.addEventListener('click', () => { camera.reset(); refreshInfluence(); redraw(); });
   const settingsChanged = () => {
     resetFPS();
     if (!renderer?.animated) lastTime = undefined;
     redraw();
   };
+  const setStimulus = (active: boolean) => {
+    stimulusButton.toggleAttribute('data-active', active);
+    stimulusStatus.textContent = active ? 'Stimulus active' : 'Stimulus idle';
+    renderer?.configureStimulus(active);
+    settingsChanged();
+  };
+  const endStimulus = () => {
+    const hold = stimulusHold;
+    if (!hold) return;
+    stimulusHold = undefined;
+    if ('pointerId' in hold && stimulusButton.hasPointerCapture(hold.pointerId)) {
+      stimulusButton.releasePointerCapture(hold.pointerId);
+    }
+    setStimulus(false);
+  };
+  stimulusButton.addEventListener('pointerdown', event => {
+    if (stimulusHold || stimulusButton.disabled || !event.isPrimary || event.button !== 0) return;
+    stimulusButton.focus({ preventScroll: true });
+    stimulusButton.setPointerCapture(event.pointerId);
+    stimulusHold = { pointerId: event.pointerId };
+    setStimulus(true);
+  });
+  const endStimulusPointer = (event: PointerEvent) => {
+    if (stimulusHold && 'pointerId' in stimulusHold && stimulusHold.pointerId === event.pointerId) endStimulus();
+  };
+  stimulusButton.addEventListener('pointerup', endStimulusPointer);
+  stimulusButton.addEventListener('pointercancel', endStimulusPointer);
+  stimulusButton.addEventListener('lostpointercapture', endStimulusPointer);
+  stimulusButton.addEventListener('contextmenu', event => event.preventDefault());
+  stimulusButton.addEventListener('keydown', event => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    if (event.repeat || stimulusHold || stimulusButton.disabled) return;
+    stimulusHold = { key: event.key };
+    setStimulus(true);
+  });
+  stimulusButton.addEventListener('keyup', event => {
+    if (stimulusHold && 'key' in stimulusHold && stimulusHold.key === event.key) {
+      event.preventDefault();
+      endStimulus();
+    }
+  });
+  stimulusButton.addEventListener('blur', endStimulus);
+  window.addEventListener('blur', () => { endStimulus(); forgetPointer(); });
+  for (const input of transitionInputs) {
+    const output = document.querySelector<HTMLOutputElement>(`#${input.id}-value`)!;
+    input.addEventListener('input', () => { output.value = `${input.valueAsNumber.toFixed(2)} s`; });
+  }
   const changeCount = (delta: number) => {
     if (!renderer) return;
     const count = Math.max(0, spriteCount + delta);
     renderer.setCount(count);
     spriteCount = count;
     syncCount();
-    if (!count) addButton.focus({ preventScroll: true });
+    if (!count) {
+      clearInfluence();
+      endStimulus();
+      addButton.focus({ preventScroll: true });
+    } else refreshInfluence();
     settingsChanged();
   };
   addButton.addEventListener('click', () => changeCount(1));
   removeButton.addEventListener('click', () => changeCount(-1));
   lightToggle.addEventListener('change', settingsChanged);
   shadowToggle.addEventListener('change', settingsChanged);
-  const applyEffects = () => {
-    renderer?.configureEffects();
+  const applyGlow = () => {
+    renderer?.configureGlow();
+    syncEffectLabels();
     settingsChanged();
   };
-  glowToggle.addEventListener('change', applyEffects);
-  flickerToggle.addEventListener('change', applyEffects);
-  effectInputs.forEach(input => input.addEventListener('input', () => {
-    if (steadyMin.valueAsNumber >= steadyMax.valueAsNumber) {
-      if (input === steadyMin) steadyMax.valueAsNumber = steadyMin.valueAsNumber + Number(steadyMax.step);
-      else steadyMin.valueAsNumber = steadyMax.valueAsNumber - Number(steadyMin.step);
-    }
-    applyEffects();
-  }));
+  const applyFlicker = () => {
+    renderer?.configureFlicker();
+    settingsChanged();
+  };
+  glowToggle.addEventListener('change', applyGlow);
+  glowInputs.forEach(input => input.addEventListener('input', applyGlow));
+  flickerToggle.addEventListener('change', () => {
+    flickerSettings.disabled = !flickerToggle.checked;
+    flickerError.textContent = flickerToggle.checked ? readFlickerSettings() : '';
+    applyFlicker();
+  });
+  flickerSettings.addEventListener('input', () => {
+    const error = readFlickerSettings();
+    flickerError.textContent = error;
+    if (!error) applyFlicker();
+  });
   const applyMovement = () => {
-    renderer?.configureMovement();
+    const options = readMovementSettings();
+    movementError.textContent = typeof options === 'string' ? options : '';
+    if (typeof options === 'string') return false;
+    movementOptions = options;
+    renderer?.configureMovement(options);
     settingsChanged();
+    return true;
   };
-  movementToggle.addEventListener('change', applyMovement);
-  movementInputs.forEach(input => input.addEventListener('input', applyMovement));
+  movementToggle.addEventListener('change', () => {
+    movementSettings.disabled = !movementToggle.checked;
+    if (movementToggle.checked) {
+      refreshInfluence();
+      if (applyMovement()) return;
+    } else {
+      movementError.textContent = '';
+      hidePointerTarget();
+    }
+    renderer?.configureMovement(movementToggle.checked);
+    settingsChanged();
+  });
+  movementSettings.addEventListener('input', applyMovement);
   resetMarkerButton.addEventListener('click', () => { renderer?.resetMarkers(); lastTime = undefined; settingsChanged(); });
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { endStimulus(); forgetPointer(); }
     cancelAnimationFrame(frame);
     frame = 0;
     lastTime = undefined;
@@ -458,9 +752,11 @@ if (!gl) {
     status.textContent = 'The scene is paused while the graphics connection recovers.';
   });
   canvas.addEventListener('webglcontextrestored', boot);
-  const observer = new ResizeObserver(redraw);
+  const resize = () => { refreshInfluence(); redraw(); };
+  const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  window.addEventListener('resize', redraw);
+  window.addEventListener('resize', resize);
+  window.addEventListener('scroll', refreshInfluence, { passive: true });
   window.addEventListener('pagehide', () => { suspended = true; stop(); observer.disconnect(); });
   window.addEventListener('pageshow', () => { suspended = false; observer.observe(canvas); boot(); });
   boot();

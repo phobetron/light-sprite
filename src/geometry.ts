@@ -1,13 +1,9 @@
+import { float32 } from './math';
 import type { Geometry, Vec3 } from './types';
 
-function dimension(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(Math.fround(value)) || Math.fround(value) === 0) {
-    throw new RangeError(`${name} must be positive and representable in Float32`);
-  }
-}
 export function createSphereGeometry(options: { radius?: number; widthSegments?: number; heightSegments?: number } = {}): Geometry {
   const { radius = 0.05, widthSegments = 32, heightSegments = 16 } = options;
-  dimension(radius, 'radius');
+  float32(radius, 'radius', true);
   if (!Number.isSafeInteger(widthSegments) || widthSegments < 3 || !Number.isSafeInteger(heightSegments) || heightSegments < 2 || (widthSegments + 1) * (heightSegments + 1) > 1_000_000) {
     throw new RangeError('Sphere segments require width >= 3, height >= 2 and at most 1,000,000 vertices');
   }
@@ -40,7 +36,7 @@ export function createSphereGeometry(options: { radius?: number; widthSegments?:
 }
 export function createBoxGeometry(options: { width?: number; height?: number; depth?: number } = {}): Geometry {
   const { width = 0.1, height = 0.1, depth = 0.1 } = options;
-  dimension(width, 'width'); dimension(height, 'height'); dimension(depth, 'depth');
+  float32(width, 'width', true); float32(height, 'height', true); float32(depth, 'depth', true);
   const half = [width / 2, height / 2, depth / 2];
   const positions: number[] = []; const normals: number[] = []; const indices: number[] = [];
   const faces: readonly [Vec3, Vec3, Vec3][] = [

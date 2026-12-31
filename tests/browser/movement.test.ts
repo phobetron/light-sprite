@@ -35,15 +35,15 @@ test('registered obstacles constrain seeded movement and paused repositioning', 
     const helperURL = '/support/movement.js';
     const helpers = await import(helperURL) as typeof import('../support/browser/movement');
     const check: typeof helpers.check = helpers.check;
-    const { equal, near, rejects, distance } = helpers;
+    const { equal, rejects, distance } = helpers;
     const harness = await helpers.createMovementHarness();
     const { lib, sprite, box, cubeBounds, sphereBounds, validate } = harness;
     try {
       const obstacleModels = [-0.8, 0.8].map(x => ({ geometry: box(), worldMatrix: lib.translationMatrix([x, 0, 0]), castsShadow: false }));
       for (const bounds of [cubeBounds, sphereBounds]) {
-        const options: import('../../src/index').LightSpriteOptions = { diameter: 0.2, movement: { bounds, seed: 17, speed: 0.8 }, models: obstacleModels };
+        const options = { diameter: 0.2, movement: { bounds, seed: 17, speed: 0.8, stop: { probability: 0 } }, models: obstacleModels };
         const source = sprite(options), twin = sprite(options);
-        const alternateSeed = sprite({ ...options, movement: { bounds, seed: 91, speed: 0.8 } });
+        const alternateSeed = sprite({ ...options, movement: { ...options.movement, seed: 91 } });
         const initial = source.position;
         for (let step = 0; step < 120; step++) {
           source.update(1 / 60);
@@ -65,7 +65,7 @@ test('registered obstacles constrain seeded movement and paused repositioning', 
         source.setMovement(true);
         source.update(0.25);
         check(source.isMoving && distance(source.position, paused) > 0, 'Resume retains settings and advances motion');
-        near(source.movement!.speed, settings.speed, 0, 'Resume preserves speed');
+        equal(source.movement!.speed, settings.speed, 'Resume preserves speed');
       }
     } finally {
       harness.dispose();
@@ -334,15 +334,67 @@ test('caller delta caps movement while the effects clock advances in full', asyn
     const harness = await helpers.createMovementHarness();
     const { sprite, cubeBounds } = harness;
     try {
-      const options = { movement: { bounds: cubeBounds, seed: 29 }, flicker: { seed: 7, depth: 0.8, speed: 2 } };
+      const options = { movement: { bounds: cubeBounds, seed: 29, speed: 2, distance: 1.5 }, flicker: { seed: 7, depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5 } };
       const capped = sprite(options);
       const shortFrame = sprite(options);
       const effectsOnly = sprite({ flicker: options.flicker });
       capped.update(5);
-      shortFrame.update(0.25);
+      shortFrame.update(0.125);
+      shortFrame.update(0.125);
       effectsOnly.update(5);
       equal(capped.position, shortFrame.position, 'Long caller frames cap movement advancement');
       near(capped.brightness, effectsOnly.brightness, 0, 'Effects receive the full caller delta independently of movement');
+    } finally { harness.dispose(); }
+  });
+});
+
+test('movement edits preserve the current leg and a new seed restarts at the current position', async ({ gpuPage }) => {
+  await gpuPage.evaluate(async () => {
+    const helperURL = '/support/movement.js';
+    const helpers = await import(helperURL) as typeof import('../support/browser/movement');
+    const { distance, equal } = helpers;
+    const check: typeof helpers.check = helpers.check;
+    const harness = await helpers.createMovementHarness();
+    const { sprite, cubeBounds } = harness;
+    try {
+      const initial = { bounds: cubeBounds, seed: 29, speed: 0.5, distance: 1.5, stop: { probability: 0, duration: [0.25, 0.5] as const } };
+      const source = sprite({ movement: initial });
+      const twin = sprite({ movement: initial });
+      source.update(0.125);
+      twin.update(0.125);
+      const before = source.position;
+      const patch = { speed: [2, 3] as const, distance: [0.25, 0.5] as const, turnAngle: [20, 45] as const };
+      source.setMovement({ ...patch, stop: { probability: 1 } });
+      equal(source.position, before, 'Settings updates preserve the current position');
+      const { speed, distance: spacing, turnAngle, stop, seed } = source.movement!;
+      equal({ speed, distance: spacing, turnAngle }, patch, 'Movement snapshots expose the configured ranges');
+      equal(stop.probability, 1, 'The snapshot exposes the edited stop probability');
+      equal(stop.duration, initial.stop.duration, 'Changing stop probability preserves duration');
+      equal(seed, initial.seed, 'Behavioral edits preserve the seed');
+      source.update(0.125);
+      twin.update(0.125);
+      equal(source.position, twin.position, 'Behavioral edits preserve a leg in progress');
+
+      let diverged = false;
+      for (let frame = 0; frame < 160; frame++) {
+        source.update(0.125);
+        twin.update(0.125);
+        if (distance(source.position, twin.position) > 1e-6) {
+          diverged = true;
+          break;
+        }
+      }
+      check(diverged, 'Subsequent legs use the updated settings');
+
+      const restart = source.position;
+      source.setMovement({ seed: 91 });
+      equal(source.position, restart, 'Changing the seed preserves the current position');
+      const fresh = sprite({ position: restart, movement: source.movement! });
+      for (let frame = 0; frame < 60; frame++) {
+        source.update(0.125);
+        fresh.update(0.125);
+        equal(source.position, fresh.position, 'Changing the seed matches a fresh start at the current position');
+      }
     } finally { harness.dispose(); }
   });
 });
@@ -361,11 +413,19 @@ test('movement defaults and rejected updates preserve the composed controller st
       const defaults = { position: disabled.position, movement: disabled.movement, brightness: disabled.brightness };
       rejects(() => disabled.setMovement(true), 'Enabling movement requires bounds');
       equal({ position: disabled.position, movement: disabled.movement, brightness: disabled.brightness }, defaults, 'Rejected activation preserves defaults');
-      const source = sprite({ movement: { bounds: cubeBounds, seed: 29 }, flicker: { seed: 7, depth: 0.8, speed: 2 } });
+      const options = { movement: { bounds: cubeBounds, seed: 29 }, flicker: { seed: 7, depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5 } };
+      const source = sprite(options);
+      const twin = sprite(options);
       source.update(0.125);
+      twin.update(0.125);
       const before = { position: source.position, movement: source.movement, brightness: source.brightness };
       rejects(() => source.setMovement({ speed: 0 }), 'Invalid movement configuration is rejected');
+      rejects(() => source.setMovement({ distance: [2, 1] }), 'Reversed destination ranges are rejected');
+      rejects(() => source.setMovement({ stop: { duration: [-1, 1] } }), 'Negative stop durations are rejected');
       equal({ position: source.position, movement: source.movement, brightness: source.brightness }, before, 'Rejected settings preserve position, configuration and effects phase');
+      source.update(0.125);
+      twin.update(0.125);
+      equal(source.light, twin.light, 'Rejected settings preserve the subsequent movement and flicker');
     } finally { harness.dispose(); }
   });
 });

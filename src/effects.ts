@@ -1,3 +1,5 @@
+import { float32, range, same, Sampler, transitionTime, type TransitionOptions, uint32, unitInterval, type Range } from './math';
+
 /** Optional soft halo around a marker. */
 export interface GlowOptions {
   /** World-space radius; default is 2.5 times the marker's widest extent. */
@@ -7,15 +9,24 @@ export interface GlowOptions {
   /** Radial fading coefficient, greater values fade faster. Default: 4. */
   falloff?: number;
 }
-/** Seeded brightness variation, advanced explicitly in seconds. */
 export interface FlickerOptions {
-  /** Maximum dimming from steady brightness, in [0, 1]. Default: 0.35. */
-  depth?: number;
-  /** Smooth random keyframes per second. Default: 2. */
-  speed?: number;
-  /** Random full-brightness interval in seconds between dips. Null restores continuous flicker. */
-  steadyDuration?: readonly [minSeconds: number, maxSeconds: number] | null;
-  /** Unsigned 32-bit seed for repeatable flicker. Defaults to 1 or group insertion order. */
+  /** Fraction of light lost per dip, from 0 to 1. Default: [0.15, 0.35]. */
+  depth?: Range;
+  /** Seconds from full brightness to minimum brightness. Default: [0.08, 0.16]. */
+  dimDuration?: Range;
+  /** Seconds from minimum brightness back to full brightness. Default: [0.08, 0.16]. */
+  recoveryDuration?: Range;
+  /** Seconds at full brightness before a single dip or burst. Default: 0. */
+  steadyDuration?: Range;
+  burst?: {
+    /** Chance per event, from 0 to 1. Default: 0. */
+    probability?: number;
+    /** Total dips in a burst, including the first. Integers from 2 to 65535. Default: [2, 4]. */
+    count?: Range;
+    /** Seconds at full brightness between dips in a burst. Default: 0. */
+    interval?: Range;
+  };
+  /** Unsigned 32-bit seed. Each sprite gets a random seed unless supplied. */
   seed?: number;
 }
 export interface ResolvedGlow {
@@ -24,19 +35,11 @@ export interface ResolvedGlow {
   intensity: number;
   falloff: number;
 }
-export interface ResolvedFlicker {
+export interface ResolvedFlicker extends Required<FlickerOptions> {
   enabled: boolean;
-  depth: number;
-  speed: number;
-  steadyDuration?: readonly [minSeconds: number, maxSeconds: number];
-  seed: number;
+  burst: Readonly<Required<NonNullable<FlickerOptions['burst']>>>;
 }
 
-function float32(value: number, name: string, positive: boolean): void {
-  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || (positive ? value <= 0 || Math.fround(value) <= 0 : value < 0)) {
-    throw new RangeError(`${name} must be a finite ${positive ? 'positive' : 'nonnegative'} float32 number`);
-  }
-}
 function optionObject(input: unknown, name: string): void {
   if (input !== undefined && typeof input !== 'boolean' && (input === null || typeof input !== 'object' || Array.isArray(input))) {
     throw new TypeError(`${name} must be a boolean or options object`);
@@ -60,129 +63,152 @@ export function resolveGlow(input: boolean | GlowOptions | undefined, defaultRad
   return result;
 }
 
-/** Undefined disables; objects enable and merge; booleans preserve numeric settings. */
-export function resolveFlicker(input: boolean | FlickerOptions | undefined, previous?: ResolvedFlicker, seed = 1): ResolvedFlicker {
+function count(value: number): number {
+  if (!Number.isInteger(value) || value < 2 || value > 65535) throw new RangeError('burst.count must be an integer from 2 to 65535');
+  return value;
+}
+
+export function resolveFlicker(input: boolean | FlickerOptions | undefined, previous?: ResolvedFlicker): ResolvedFlicker {
   optionObject(input, 'flicker');
-  const base = previous ?? { enabled: false, depth: 0.35, speed: 2, seed };
-  const options = typeof input === 'object' ? input : undefined;
-  const result: ResolvedFlicker = {
+  const {
+    dimDuration = previous?.dimDuration ?? [0.08, 0.16],
+    recoveryDuration = previous?.recoveryDuration ?? [0.08, 0.16],
+    steadyDuration = previous?.steadyDuration ?? 0,
+    depth = previous?.depth ?? [0.15, 0.35],
+    seed = previous?.seed ?? Math.floor(Math.random() * 2 ** 32),
+    burst = {},
+  } = typeof input === 'object' ? input : {};
+  if (!burst || typeof burst !== 'object' || Array.isArray(burst)) throw new TypeError('Invalid flicker.burst');
+  const {
+    probability = previous?.burst.probability ?? 0,
+    count: dips = previous?.burst.count ?? [2, 4],
+    interval = previous?.burst.interval ?? 0,
+  } = burst;
+  if (dimDuration === 0 && recoveryDuration === 0) throw new RangeError('A dip must take positive time');
+  return {
     enabled: input !== undefined && input !== false,
-    depth: options?.depth ?? base.depth,
-    speed: options?.speed ?? base.speed,
-    seed: options?.seed ?? base.seed,
+    seed: uint32(seed, 'flicker.seed'),
+    depth: range(depth, 'flicker.depth', unitInterval),
+    dimDuration: range(dimDuration, 'dimDuration'),
+    recoveryDuration: range(recoveryDuration, 'recoveryDuration'),
+    steadyDuration: range(steadyDuration, 'steadyDuration'),
+    burst: Object.freeze({
+      probability: unitInterval(probability, 'burst.probability'),
+      count: range(dips, 'burst.count', count),
+      interval: range(interval, 'burst.interval'),
+    }),
   };
-  if (!Number.isFinite(result.depth) || result.depth < 0 || result.depth > 1) throw new RangeError('flicker.depth must be between zero and one');
-  const range = options?.steadyDuration === undefined ? previous?.steadyDuration : options.steadyDuration;
-  if (range != null) {
-    if (!Array.isArray(range) || range.length !== 2 || !(range[0] < range[1])) {
-      throw new RangeError('flicker.steadyDuration must be an increasing pair of seconds');
-    }
-    float32(range[0], 'flicker.steadyDuration', false);
-    float32(range[1], 'flicker.steadyDuration', true);
-    result.steadyDuration = Object.freeze([range[0], range[1]] as const);
-  }
-  float32(result.speed, 'flicker.speed', true);
-  if (!Number.isInteger(result.seed) || result.seed < 0 || result.seed > 0xffffffff) throw new RangeError('flicker.seed must be an unsigned 32-bit integer');
-  return result;
 }
 
-const PERIOD = 0x100000000;
-function noise(node: number, seed: number): number {
-  // Node zero starts fully bright and makes the bounded phase periodic.
-  if (node === 0) return 0;
-  let hash = (node ^ seed) >>> 0;
-  hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
-  hash = Math.imul(hash ^ (hash >>> 15), 0x846ca68b);
-  return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff;
-}
+const enum Phase { Steady, Dim, Recover, Interval }
 
-function ease(t: number): number {
-  return t * t * t * (t * (t * 6 - 15) + 10);
-}
-
-// A bounded seeded sequence lets very large time jumps skip whole cycles.
-const GAP_PERIOD = 4096;
-
-/**
- * With a steady interval, negative phase counts down the remaining hold in
- * keyframes. A dip runs from phase 0 to 2 with its minimum at 1.
- */
+/** Only phase transitions take samples. Edits take effect at the next relevant transition. */
 export class FlickerClock {
-  private options: ResolvedFlicker;
-  private phase = 0;
+  options: ResolvedFlicker;
+  private readonly sampler = new Sampler(0);
+  private phase = Phase.Steady;
+  private remaining = 0;
+  private dips = 0;
+  private elapsed = 0;
   private compensation = 0;
-  private index = 0;
+  private duration = 0;
+  private depth = 0;
+  private fade?: { from: number; elapsed: number; duration: number };
 
-  constructor(options: ResolvedFlicker) {
-    this.options = resolveFlicker(options.enabled ? options : false, options);
-    this.phase = -this.gap(0);
+  constructor(input?: boolean | FlickerOptions) {
+    this.options = resolveFlicker(input);
+    this.restart();
   }
 
-  private gap(index: number): number {
-    const { steadyDuration, speed, seed } = this.options;
-    if (!steadyDuration) return 0;
-    const [min, max] = steadyDuration;
-    // Separate timing from depth and decorrelate neighbouring group seeds.
-    return (min + (max - min) * noise(index + 1, Math.imul(seed, 0x9e3779b1) + 1)) * speed;
+  private restart(reseed = true): void {
+    if (reseed) this.sampler.state = this.options.seed;
+    this.phase = Phase.Steady;
+    this.dips = this.elapsed = this.compensation = 0;
+    this.duration = this.sampler.sample(this.options.steadyDuration);
   }
 
-  get active(): boolean { return this.options.enabled && this.options.depth > 0; }
+  set(input: boolean | FlickerOptions, options?: TransitionOptions): void {
+    const duration = transitionTime(options);
+    const old = this.options;
+    const next = resolveFlicker(input, old);
+    const reset = !this.enabled || old.seed !== next.seed;
+    if (duration !== undefined) {
+      if (same(next, old)) return;
+      const from = this.brightness;
+      this.options = next;
+      this.restart(reset);
+      this.fade = duration ? { from, elapsed: 0, duration } : undefined;
+      return;
+    }
+    this.options = next;
+    if (reset || !this.enabled) {
+      this.fade = undefined;
+      this.restart();
+    }
+  }
+
+  private get enabled(): boolean { return this.options.enabled && this.options.depth !== 0; }
+  get active(): boolean { return this.enabled || !!this.fade; }
 
   get brightness(): number {
-    if (!this.active || this.phase <= 0) return 1;
-    const { steadyDuration, seed, depth } = this.options;
-    if (steadyDuration) {
-      const strength = 0.5 + 0.5 * noise(this.index + 1, seed);
-      return 1 - depth * strength * Math.min(1, ease(1 - Math.abs(1 - this.phase)));
+    let light = 1;
+    if (this.phase === Phase.Dim || this.phase === Phase.Recover) {
+      const fraction = this.elapsed / this.duration;
+      const t = this.phase === Phase.Dim ? fraction : 1 - fraction;
+      light -= this.depth * Math.min(1, t * t * t * (t * (t * 6 - 15) + 10));
     }
-    const node = Math.floor(this.phase);
-    const first = noise(node, seed);
-    const second = noise((node + 1) % PERIOD, seed);
-    return Math.max(1 - depth, Math.min(1, 1 - depth * (first + (second - first) * ease(this.phase - node))));
-  }
-
-  set(options: ResolvedFlicker): void {
-    const next = resolveFlicker(options.enabled ? options : false, options);
-    const old = this.options;
-    const reset = !this.active || next.seed !== old.seed ||
-      next.steadyDuration?.[0] !== old.steadyDuration?.[0] || next.steadyDuration?.[1] !== old.steadyDuration?.[1];
-    this.options = next;
-    if (reset || !this.active) {
-      this.index = 0;
-      this.phase = -this.gap(0);
-      this.compensation = 0;
-    } else if (this.phase < 0 && next.speed !== old.speed) {
-      // Changing dip speed must preserve the remaining steady time in seconds.
-      this.phase *= next.speed / old.speed;
-      this.compensation = 0;
-    }
+    if (!this.fade) return light;
+    const t = this.fade.elapsed / this.fade.duration;
+    return this.fade.from + (light - this.fade.from) * t * t * (3 - 2 * t);
   }
 
   update(deltaSeconds: number): void {
     if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) throw new RangeError('deltaSeconds must be finite and nonnegative');
-    if (!this.active || deltaSeconds === 0) return;
-    const advance = deltaSeconds * this.options.speed;
-    if (!Number.isFinite(advance)) throw new RangeError('deltaSeconds times flicker.speed must be finite');
-    const range = this.options.steadyDuration;
-    // Compensated accumulation avoids cadence-dependent drift.
-    const adjusted = (range ? advance : advance % PERIOD) - this.compensation;
-    let sum = this.phase + adjusted;
-    this.compensation = (sum - this.phase) - adjusted;
-    if (range) {
-      // Only scan a full sequence when the caller could have skipped one.
-      // Ordinary updates sample a new hold only when the current dip ends.
-      if (sum >= GAP_PERIOD * (2 + range[0] * this.options.speed)) {
-        let cycle = 0;
-        for (let i = 0; i < GAP_PERIOD; i++) cycle += 2 + this.gap(i);
-        sum %= cycle;
+    if (this.fade && (this.fade.elapsed += deltaSeconds) >= this.fade.duration) this.fade = undefined;
+    if (!this.enabled || !deltaSeconds) return;
+    // Retain sub-frame rounding error across caller updates.
+    const delta = deltaSeconds - this.compensation;
+    let elapsed = this.elapsed + delta;
+    this.compensation = (elapsed - this.elapsed) - delta;
+    const { burst, dimDuration, recoveryDuration, steadyDuration, depth } = this.options;
+    let cycle = 0, aligned = false;
+    // Decimal durations can land a few ulps before a boundary. Instantaneous
+    // transitions should still happen on that frame (e.g. 0.3 - 0.2 ≈ 0.1).
+    while (elapsed >= this.duration * (1 - 1e-12)) {
+      elapsed = Math.max(0, elapsed - this.duration);
+      cycle += this.duration;
+      if (this.phase === Phase.Dim) {
+        this.phase = Phase.Recover;
+        this.duration = this.sampler.sample(recoveryDuration);
+      } else if (this.phase === Phase.Recover) {
+        this.remaining--;
+        if (this.remaining > 0) {
+          this.phase = Phase.Interval;
+          this.duration = this.sampler.sample(burst.interval);
+        } else {
+          // Finish the burst before repeating. A huge delta can skip complete
+          // cycles once we have measured one from its seeded start.
+          if (this.dips >= 4096) {
+            if (aligned) elapsed %= cycle;
+            aligned = true;
+            cycle = 0;
+            this.dips = 0;
+            this.sampler.state = this.options.seed;
+          }
+          this.phase = Phase.Steady;
+          this.duration = this.sampler.sample(steadyDuration);
+        }
+      } else {
+        if (this.phase === Phase.Steady) {
+          const multiple = this.sampler.chance(burst.probability);
+          this.remaining = multiple ? this.sampler.sample(burst.count, true) : 1;
+        }
+        this.dips++;
+        this.phase = Phase.Dim;
+        this.duration = this.sampler.sample(dimDuration);
+        this.depth = this.sampler.sample(depth);
       }
-      while (sum >= 2) {
-        this.index = (this.index + 1) % GAP_PERIOD;
-        sum -= 2 + this.gap(this.index);
-      }
-      this.phase = sum;
-    } else {
-      this.phase = sum >= PERIOD ? sum - PERIOD : sum < 0 ? sum + PERIOD : sum;
     }
+    this.elapsed = elapsed;
   }
 }

@@ -200,7 +200,7 @@ test('group rebuilds its batches after context restoration and preserves member 
     const { gl, canvas, lib, vp, reset, pixel } = gpu;
     const group = lib.createLightSpriteGroup(gl);
     try {
-      const source = group.add({ glow: true, flicker: { depth: 0.8, speed: 2, seed: 17 } });
+      const source = group.add({ glow: true, flicker: { depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5, seed: 17 } });
       const sibling = group.add({ position: [0.5, 0, 0], light: { color: [0, 1, 0] } });
       const camera = { viewProjection: vp };
       const render = () => {
@@ -229,6 +229,81 @@ test('group rebuilds its batches after context restoration and preserves member 
   });
 });
 
+test('pointer updates share the group obstacle snapshot and respect paused movement', async ({ gpuPage }) => {
+  await gpuPage.evaluate(async () => {
+    const url = '/support/gpu.js';
+    const support = await import(url) as typeof import('../support/browser/gpu');
+    const { lib, equal, throws } = support;
+    const gpu = support.createGpu();
+    const matrix = lib.translationMatrix([6, 0, 0]);
+    let reads = 0;
+    const group = lib.createLightSpriteGroup(gpu.gl, {
+      models: [{ geometry: lib.createBoxGeometry(), worldMatrix: () => { reads++; return matrix; } }],
+    });
+    try {
+      const movement: MovementOptions = {
+        bounds: { shape: 'sphere', center: [0, 0, 0], radius: 5 }, seed: 1,
+        influence: { point: [3, 0, 0], strength: 1 },
+      };
+      const a = group.add({ movement }), b = group.add({ movement });
+      b.setMovement(false);
+      reads = 0;
+      for (let i = 1; i <= 100; i++) {
+        a.setInfluencePoint([0, i, 0]);
+        b.setInfluencePoint([0, -i, 0]);
+      }
+      equal(reads, 0, 'Pointer motion does not read scene geometry');
+      group.update(0.1);
+      equal(reads, 1, 'Once per group update');
+      equal(b.position, [0, 0, 0], 'A paused member remains stationary');
+      equal(a.movement?.influence?.point, [0, 100, 0], 'Latest queued position');
+      equal(b.movement?.influence?.point, [0, -100, 0], 'Members own separate positions');
+      a.dispose();
+      throws(() => a.setInfluencePoint([1, 2, 3]), 'Disposed controllers reject updates');
+    } finally { group.dispose(); gpu.dispose(); }
+  });
+});
+
+test('a stimulus ramps one member without advancing or changing its sibling', async ({ gpuPage }) => {
+  await gpuPage.evaluate(async () => {
+    const url = '/support/gpu.js';
+    const support = await import(url) as typeof import('../support/browser/gpu');
+    const check: typeof support.check = support.check;
+    const { lib, equal, throws } = support;
+    const gpu = support.createGpu();
+    const group = lib.createLightSpriteGroup(gpu.gl);
+    try {
+      const source = group.add({ light: { intensity: 10 } });
+      const sibling = group.add();
+      const before = sibling.light;
+      const timing = { transition: 0.5 };
+      source.setMovement({
+        bounds: { shape: 'sphere', center: [0, 0, 0], radius: 5 }, seed: 2,
+        speed: 2, turnAngle: 0, distance: 1, stop: { probability: 0 },
+      }, timing);
+      source.setFlicker({ depth: 0.8, dimDuration: 0.25, recoveryDuration: 0.25 }, timing);
+      group.update(0.25);
+      check(Math.abs(Math.hypot(...source.position) - 0.09375) < 1e-8, 'The first movement eases in from rest');
+      check(Math.abs(source.light.intensity - 6) < 1e-8, 'The point light uses interpolated brightness');
+      const current = source.light;
+      throws(() => source.setMovement(false, { transition: -1 }), 'Invalid movement transition');
+      throws(() => source.setFlicker(false, { transition: NaN }), 'Invalid flicker transition');
+      equal(source.light, current, 'Rejected edits preserve the ongoing response');
+      source.setMovement(false, timing);
+      source.setFlicker(false, timing);
+      group.update(0.25);
+      check(source.isMoving && source.isFlickering, 'Callers keep scheduling during release');
+      group.update(0.25);
+      check(!source.isMoving && !source.isFlickering, 'The group can idle after release');
+      equal(source.light.intensity, 10, 'Full brightness is restored');
+      equal(sibling.light, before, 'The other sprite remains independent');
+    } finally {
+      group.dispose();
+      gpu.dispose();
+    }
+  });
+});
+
 test('default seeds diverge and explicit seeds reproduce independent standalone controllers', async ({ gpuPage }) => {
   await gpuPage.evaluate(async () => {
     const url = '/support/gpu.js';
@@ -237,6 +312,9 @@ test('default seeds diverge and explicit seeds reproduce independent standalone 
     const { createGpu, lib, equal, throws } = support;
     const gpu = createGpu();
     const group = lib.createLightSpriteGroup(gpu.gl);
+    const random = Math.random;
+    let draw = 0;
+    Math.random = () => ++draw / 256;
     try {
       const movement: MovementOptions = { bounds: { shape: 'sphere', center: [0, 0, 0], radius: 5 } };
       const a = group.add({ movement, flicker: true });
@@ -244,16 +322,29 @@ test('default seeds diverge and explicit seeds reproduce independent standalone 
       const b = group.add();
       b.setMovement(movement);
       b.setFlicker(true);
-      equal([a.movement?.seed, a.flicker.seed, b.movement?.seed, b.flicker.seed], [1, 1, 2, 2], 'Seeds follow successful additions');
-      const options = { movement: { ...movement, seed: 0 }, flicker: { seed: 0, speed: 10, steadyDuration: [0.4, 1.2] as const } };
+      const seeds = [a.movement!.seed, b.movement!.seed];
+      check(seeds.every(seed => Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff), 'Members receive unsigned 32-bit movement seeds');
+      check(seeds[0] !== seeds[1], 'Members receive independent movement seeds');
+      check(a.flicker.seed !== b.flicker.seed, 'Members receive independent flicker seeds');
+      b.setMovement({ speed: a.movement!.speed });
+      equal(b.movement!.seed, seeds[1], 'Editing a member keeps its default movement seed');
+      const options = {
+        movement: { ...movement, seed: 0, speed: [0.5, 1.5] as const, distance: [0.5, 1] as const, turnAngle: 75, stop: { probability: 0.5, duration: 0.25 } },
+        flicker: { seed: 0, steadyDuration: [0.4, 1.2] as const, burst: { probability: 0.5 } },
+      };
       const replay = group.add(options);
       const standalone = gpu.sprite(options);
+      let movementDiverged = false, flickerDiverged = false;
       for (let frame = 0; frame < 300; frame++) {
         group.update(1 / 60);
         standalone.update(1 / 60);
         equal(replay.light, standalone.light, 'Group movement and flicker match a standalone light');
+        if (frame <= 45) {
+          movementDiverged ||= a.position.some((value, axis) => value !== b.position[axis]);
+          flickerDiverged ||= a.brightness !== b.brightness;
+        }
         if (frame === 45) {
-          check(a.brightness !== b.brightness && a.position.some((v, i) => v !== b.position[i]), 'Default movement and flicker diverge');
+          check(movementDiverged && flickerDiverged, 'Default movement and flicker diverge');
           a.dispose();
           b.setMovement(false);
           b.setFlicker(false);
@@ -263,6 +354,7 @@ test('default seeds diverge and explicit seeds reproduce independent standalone 
       equal(group.size, 2, 'Removing a sibling leaves the replay running');
       equal(b.light.intensity, 0, 'Individual light settings remain independent');
     } finally {
+      Math.random = random;
       group.dispose();
       gpu.dispose();
     }

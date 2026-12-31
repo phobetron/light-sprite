@@ -2,9 +2,9 @@
 
 Every executable test case uses `*.test.ts`. Helpers and consumer inputs live outside runner discovery.
 
-- `unit/` checks deterministic source behavior with RSTest: geometry, bounds, movement, material configuration, effects, camera input, and shadow bookkeeping.
+- `unit/` checks geometry, bounds, movement, directional influence, timed transitions, flicker patterns, material configuration, camera input and shadow bookkeeping with RSTest. Use explicit seeds for repeatable motion and flicker.
 - `package/` checks built and packed artifacts with RSTest: isolated consumer compilation, ESM loading, declaration-map sources, packaged documentation, and the 20 KiB gzip delivery budget. These tests intentionally use the built package rather than source aliases.
-- `browser/` checks real WebGL pixels, state preservation, resource ownership, caching, recovery, and demo controls with Playwright. Each case starts on a fresh page; the demo fixture pauses movement and resets the marker.
+- `browser/` checks real WebGL pixels, state preservation, resource ownership, caching, recovery and demo controls with Playwright. Demo tests cover pointer attraction and repulsion, stimulus transitions, and fixed or randomized settings. Each case starts on a fresh page. The demo fixture pauses movement and resets the marker.
 - `fixtures/` contains consumer inputs. `support/` contains reusable setup, assertions, package preparation, and browser scene helpers.
 
 Run `pnpm typecheck` and `pnpm test` for the complete validation path. The default test command builds the library and demo once, runs both RSTest projects, then runs Playwright. Browser setup requires `pnpm exec playwright install chromium` once; `CHROME_PATH` can select an existing executable.

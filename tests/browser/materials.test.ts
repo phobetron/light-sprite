@@ -216,7 +216,7 @@ test('shared flicker multiplier dims specular intensity according to the GGX ref
       const light = gpu.sprite({ position: [0, 0, 1] }), shader = gpu.program(light);
       const surface = gpu.material({ baseColor: [0, 0, 0], roughness: 0.4, specularReflectance: 0.12 });
       const aligned = gpu.probe(light, shader, surface).pixel;
-      light.setFlicker({ depth: 0.8, speed: 2, seed: 17 });
+      light.setFlicker({ depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5, seed: 17 });
       for (let frame = 0; frame < 32 && light.brightness > 0.65; frame++) light.update(0.125);
       return { aligned, dimmed: gpu.probe(light, shader, surface).pixel, brightness: light.brightness };
     } finally { gpu.dispose(); }

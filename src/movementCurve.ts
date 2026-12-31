@@ -1,4 +1,4 @@
-import { assertVec3 } from './math';
+import { assertVec3, dot, magnitude, subtract } from './math';
 import { clearsObstacle, pointInDomain } from './movementGeometry';
 import type { MovementDomain } from './movementGeometry';
 import type { TriangleMesh } from './triangleMesh';
@@ -72,10 +72,10 @@ function derivatives(curve: MovementCurve): Vec3[] {
 export function movementCurveSpeedBound(curve: MovementCurve): number {
   validateCurve(curve);
   let sections = [derivatives(curve)];
-  const originalBound = Math.max(...sections[0].map(point => Math.hypot(...point)));
+  const originalBound = Math.max(...sections[0].map(magnitude));
   if (!Number.isFinite(originalBound)) return Infinity;
   for (let depth = 0; depth < 3; depth++) sections = sections.flatMap(section => split(section));
-  const bound = Math.max(...sections.flatMap(section => section.map(point => Math.hypot(...point))));
+  const bound = Math.max(...sections.flatMap(section => section.map(magnitude)));
   return bound + originalBound * Number.EPSILON * 32;
 }
 
@@ -105,12 +105,12 @@ function hullDistance(points: readonly Vec3[], obstacle: Bounds3): number {
 }
 function chordClear(points: readonly Vec3[], obstacle: TriangleMesh, clearance: number): boolean {
   const start = points[0], end = points[points.length - 1];
-  const delta = end.map((value, i) => value - start[i]) as unknown as Vec3;
-  const length = Math.hypot(...delta);
+  const delta = subtract(end, start);
+  const length = magnitude(delta);
   if (!Number.isFinite(length)) return false;
   const direction = length === 0 ? delta : delta.map(value => value / length) as unknown as Vec3;
   const flatness = Math.max(...points.map(point => {
-    const projection = Math.max(0, Math.min(length, point.reduce((sum, value, i) => sum + (value - start[i]) * direction[i], 0)));
+    const projection = Math.max(0, Math.min(length, dot(subtract(point, start), direction)));
     return Math.hypot(...point.map((value, i) => value - start[i] - projection * direction[i]));
   }));
   const inflated = clearance + flatness;

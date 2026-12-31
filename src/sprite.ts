@@ -1,6 +1,6 @@
 import { boundsSphere, computeBounds, transformBounds } from './bounds';
 import { createBoxGeometry, createSphereGeometry } from './geometry';
-import { assertMatrix, assertVec3, identityMatrix, translationMatrix } from './math';
+import { assertAffine, assertFloat32, assertMatrix, assertPosition, float32, assertVec3, identityMatrix, transitionTime, translationMatrix, type TransitionOptions } from './math';
 import type { LightingOptions, PointLight, PointLightOptions, PointLightSnapshot } from './lighting';
 import type { Bounds3, Geometry, Mat4, MutableVec3, PositionSource, Vec3 } from './types';
 import { readPositions, type BufferPositionSource } from './webgl';
@@ -8,7 +8,7 @@ import { snapshotTriangles } from './modelGeometry';
 import { createTriangleMesh, type TriangleMesh } from './triangleMesh';
 import { createLightingGLSL } from './lighting';
 import { createShadowMap, type ShadowOptions } from './shadows';
-import { FlickerClock, resolveFlicker, resolveGlow, type GlowOptions, type FlickerOptions, type ResolvedGlow, type ResolvedFlicker } from './effects';
+import { FlickerClock, resolveGlow, type GlowOptions, type FlickerOptions, type ResolvedGlow, type ResolvedFlicker } from './effects';
 import { glowNormalization } from './glow';
 import { createMarkerRenderer, type MarkerInstance } from './markers';
 import { createMovement, type MovementController, type MovementOptions, type ResolvedMovement, type MovementSphere } from './movement';
@@ -35,7 +35,7 @@ export interface LightSpriteGroupOptions {
   shadows?: boolean | ShadowOptions;
 }
 
-/** Per-source properties. Omitted seeds follow the order of addition within a group. */
+/** Per-source properties. Movement and flicker receive independent random seeds by default. */
 export interface LightSpriteMemberOptions {
   /** World coordinates, in metres by convention. Default: [0, 0, 0]. */
   position?: Vec3;
@@ -83,8 +83,10 @@ export interface LightSprite {
   setPosition(position: Vec3): void;
   setLight(options: PointLightOptions): void;
   setGlow(options: boolean | GlowOptions): void;
-  setFlicker(options: boolean | FlickerOptions): void;
-  setMovement(options: boolean | Partial<MovementOptions>): void;
+  setFlicker(options: boolean | FlickerOptions, timing?: TransitionOptions): void;
+  /** Update the world point of a configured influence without restarting a transition. */
+  setInfluencePoint(point: Vec3): void;
+  setMovement(options: boolean | Partial<MovementOptions>, timing?: TransitionOptions): void;
   /** Advance movement and effects once before lighting and rendering a frame. */
   update(deltaSeconds: number): void;
   /** Draw into the current framebuffer and viewport, without clearing either. */
@@ -105,19 +107,8 @@ export interface LightSpriteSnapshot extends LightSprite {
   readonly light: PointLightSnapshot;
 }
 
-function positive(value: number, name: string): void {
-  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || value <= 0) throw new RangeError(`${name} must fit a finite float32 and be greater than zero.`);
-}
-
 function nonnegative(value: number, name: string): void {
-  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || value < 0) throw new RangeError(`${name} must fit a finite float32 and be nonnegative.`);
-}
-
-function assertPosition(value: Vec3): void {
-  assertVec3(value, 'position');
-  if (value.some((coordinate) => !Number.isFinite(Math.fround(coordinate)))) {
-    throw new RangeError('Position coordinates must fit finite float32 values.');
-  }
+  float32(value, name, false);
 }
 
 function colorValue(value: Vec3): Vec3 {
@@ -153,13 +144,12 @@ class MemberState implements MarkerInstance {
   intensity: number;
   range: number;
   glow: ResolvedGlow;
-  flicker: ResolvedFlicker;
   clock: FlickerClock;
   movement?: MovementController;
   fieldVersion = 0;
   normalization: number;
 
-  constructor(options: LightSpriteMemberOptions, readonly seed: number, defaultGlowRadius: number) {
+  constructor(options: LightSpriteMemberOptions, defaultGlowRadius: number) {
     const position = options.position ?? [0, 0, 0];
     assertPosition(position);
     this.position = [...position];
@@ -170,8 +160,7 @@ class MemberState implements MarkerInstance {
     nonnegative(this.range, 'range');
     this.glow = resolveGlow(options.glow, defaultGlowRadius);
     this.normalization = this.glow.enabled ? glowNormalization(this.glow.falloff) : 0;
-    this.flicker = resolveFlicker(options.flicker, undefined, seed);
-    this.clock = new FlickerClock(this.flicker);
+    this.clock = new FlickerClock(options.flicker);
   }
 
   get brightness() { return this.clock.brightness; }
@@ -197,7 +186,7 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
   if (typeof gl.createVertexArray !== 'function') throw new TypeError('Light Sprite requires a WebGL 2 context.');
   if (gl.isContextLost()) throw new Error('Create Light Sprite after the WebGL context is available.');
   const diameter = options.diameter ?? 0.1;
-  positive(diameter, 'diameter');
+  float32(diameter, 'diameter', true);
   const marker = options.marker ?? 'sphere';
   if (typeof marker === 'string' && marker !== 'sphere' && marker !== 'cube') {
     throw new TypeError('marker must be sphere, cube, or triangle geometry.');
@@ -251,8 +240,7 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
       if (changed) {
         const { triangles } = local[index];
         if (!triangles) throw new RangeError('Movement obstacles require complete triangles (a draw count divisible by three).');
-        assertMatrix(matrix);
-        if (matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0 || matrix[15] !== 1) throw new RangeError('Movement requires an affine matrix');
+        assertAffine(matrix);
         const mesh = createTriangleMesh(triangles, matrix);
         const snapshot = Array.from(matrix);
         writable(); next.meshes[index] = mesh; next.matrices[index] = snapshot; next.flags[index] = true;
@@ -276,7 +264,6 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
   const members = new Map<LightSpriteSnapshot, MemberState>();
   // Standalone methods can be passed directly to a host as callbacks, as in 2.0.
   let standaloneState: MemberState | undefined;
-  let nextSeed = 1;
   const shadowOptions = typeof options.shadows === 'object' ? { ...options.shadows } : {};
   const shadowTexelSize = 1 / (shadowOptions.resolution ?? 512);
   const shadowMap = options.shadows ? createShadowMap(gl, models, shadowOptions, radius) : null;
@@ -323,17 +310,15 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
 
   function add(input: LightSpriteMemberOptions = {}) {
     assertLive();
-    const value = new MemberState(input, nextSeed, defaultGlowRadius);
+    const value = new MemberState(input, defaultGlowRadius);
     if (input.movement) {
       installField(sampleObstacles());
       value.fieldVersion = fieldVersion;
-      value.movement = createMovement({ ...input.movement, seed: input.movement.seed ?? nextSeed },
-        movementEnclosure, value.position, field);
+      value.movement = createMovement(input.movement, movementEnclosure, value.position, field);
     }
     const member = new Member();
     members.set(member, value);
     if (standalone) standaloneState = value;
-    nextSeed = (nextSeed + 1) >>> 0;
     return member;
   }
 
@@ -345,7 +330,6 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
     // Validate before advancing anyone. A moved obstacle may only block the last member.
     const selected = only && [only];
     for (const value of selected ?? members.values()) {
-      if (value.clock.active && !Number.isFinite(deltaSeconds * value.flicker.speed)) throw new RangeError('deltaSeconds times flicker.speed must be finite.');
       if (!value.movement?.active) continue;
       if (!sampled) {
         installField(sampleObstacles());
@@ -368,9 +352,7 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
   function render({ viewProjection }: { viewProjection: Mat4 }, only?: MemberState) {
     assertLive();
     assertMatrix(viewProjection, 'viewProjection');
-    if (Array.from(viewProjection).some(value => !Number.isFinite(Math.fround(value)))) {
-      throw new RangeError('viewProjection must fit finite float32 values.');
-    }
+    assertFloat32(viewProjection, 'viewProjection');
     if (gl.isContextLost() || !resources || !members.size) return;
     resources.render(viewProjection, only ? [only] : members.values(), only ? 1 : members.size);
   }
@@ -427,7 +409,7 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
     get brightness(): number { return state(this).brightness; }
     get isFlickering(): boolean { return state(this).clock.active; }
     get glow(): ResolvedGlow { return { ...state(this).glow }; }
-    get flicker(): ResolvedFlicker { return { ...state(this).flicker }; }
+    get flicker(): ResolvedFlicker { return { ...state(this).clock.options }; }
     get isMoving(): boolean { return state(this).movement?.active ?? false; }
     get movement(): Readonly<ResolvedMovement> | null { return state(this).movement?.options ?? null; }
     get movementSphere(): MovementSphere {
@@ -441,8 +423,9 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
       assertPosition(position);
       if (value.movement) {
         installField(sampleObstacles());
-        const candidate = createMovement(value.movement.options, movementEnclosure, position, field);
-        if (!value.movement.active) candidate.setOptions(false);
+        const options = value.movement.options;
+        const candidate = createMovement(options, movementEnclosure, position, field);
+        if (!options.enabled) candidate.setOptions(false);
         value.movement = candidate;
         value.fieldVersion = fieldVersion;
       }
@@ -467,28 +450,27 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
       if (value.glow.enabled) value.normalization = glowNormalization(value.glow.falloff);
     }
 
-    setFlicker(input: boolean | FlickerOptions) {
-      const value = state(this);
-      const next = resolveFlicker(input, value.flicker);
-      value.clock.set(next);
-      value.flicker = next;
+    setFlicker(input: boolean | FlickerOptions, timing?: TransitionOptions) {
+      state(this).clock.set(input, timing);
     }
 
-    setMovement(input: boolean | Partial<MovementOptions>) {
+    setInfluencePoint(point: Vec3) {
+      state(this).movement?.setInfluencePoint(point);
+    }
+
+    setMovement(input: boolean | Partial<MovementOptions>, timing?: TransitionOptions) {
       const value = state(this);
       const { movement } = value;
-      if (input === false) { movement?.setOptions(false); return; }
+      if (input === false && !transitionTime(timing)) { movement?.setOptions(false); return; }
       installField(sampleObstacles());
-      if (input === true) {
-        if (!movement) throw new Error('Configure movement bounds before enabling movement.');
+      if (movement) {
         if (value.fieldVersion !== fieldVersion) movement.setObstacles(field, false);
-        movement.setOptions(true);
-      } else if (movement && value.fieldVersion === fieldVersion) {
-        movement.setOptions(input);
+        movement.setOptions(input, timing);
       } else {
-        const previous = movement?.options;
-        const config = { ...previous, ...input, seed: input.seed ?? previous?.seed ?? value.seed };
-        value.movement = createMovement(config as MovementOptions, movementEnclosure, value.position, field);
+        transitionTime(timing);
+        if (input === false) return;
+        if (input === true || !input.bounds) throw new Error('Configure movement bounds before enabling movement.');
+        value.movement = createMovement({ ...input, bounds: input.bounds }, movementEnclosure, value.position, field, timing);
       }
       value.fieldVersion = fieldVersion;
     }
@@ -502,10 +484,7 @@ function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOption
       const ambient: Vec3 = typeof ambientValue === 'number' ? [ambientValue, ambientValue, ambientValue] : ambientValue;
       assertVec3(ambient, 'ambient');
       ambient.forEach((channel) => nonnegative(channel, 'ambient'));
-      if (lighting.cameraPosition !== undefined) {
-        assertVec3(lighting.cameraPosition, 'cameraPosition');
-        if (lighting.cameraPosition.some(value => !Number.isFinite(Math.fround(value)))) throw new RangeError('cameraPosition must fit finite float32 values.');
-      }
+      if (lighting.cameraPosition !== undefined) assertPosition(lighting.cameraPosition, 'cameraPosition');
       if (gl.isContextLost()) return;
       if (!gl.isProgram(program)) throw new TypeError('Lighting program must belong to the supplied WebGL context.');
       if (lighting.refresh) uniformCache.delete(program);

@@ -1,4 +1,5 @@
-import { assertVec3 } from './math';
+import { assertBounds } from './bounds';
+import { assertFloat32, assertPosition, assertVec3, float32, dot, magnitude, subtract } from './math';
 import type { TriangleMesh } from './triangleMesh';
 import type { Bounds3, Vec3 } from './types';
 
@@ -13,22 +14,10 @@ export interface MovementDomain {
   radius?: number;
 }
 
-function finiteFloat(value: number, name: string, positive = false): void {
-  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || (positive && (value <= 0 || Math.fround(value) <= 0))) {
-    throw new RangeError(`${name} must be ${positive ? 'positive and ' : ''}finite in float32`);
-  }
-}
-function nonnegative(value: number, name: string): void {
-  finiteFloat(value, name);
-  if (value < 0) throw new RangeError(`${name} must be nonnegative`);
-}
 function validateBounds(bounds: Bounds3): void {
-  if (!bounds) throw new RangeError('Obstacle bounds are required');
-  assertVec3(bounds.min, 'bounds.min'); assertVec3(bounds.max, 'bounds.max');
-  for (let i = 0; i < 3; i++) {
-    finiteFloat(bounds.min[i], 'bounds.min'); finiteFloat(bounds.max[i], 'bounds.max');
-    if (bounds.min[i] > bounds.max[i]) throw new RangeError('Bounds min must not exceed max');
-  }
+  assertBounds(bounds);
+  assertFloat32(bounds.min, 'bounds.min');
+  assertFloat32(bounds.max, 'bounds.max');
 }
 function validateRay(origin: Vec3, direction: Vec3): void {
   assertVec3(origin, 'origin'); assertVec3(direction, 'direction');
@@ -37,36 +26,34 @@ function validateRay(origin: Vec3, direction: Vec3): void {
 
 export function normalizeMovementBounds(input: MovementBounds): MovementBounds {
   if (!input || (input.shape !== 'cube' && input.shape !== 'sphere')) throw new RangeError('Movement bounds require cube or sphere shape');
-  assertVec3(input.center, 'center');
-  input.center.forEach(value => finiteFloat(value, 'center'));
+  assertPosition(input.center, 'center');
   const center: Vec3 = [...input.center];
-  if (input.shape === 'sphere') {
-    finiteFloat(input.radius, 'radius', true);
-    center.forEach(value => { finiteFloat(value - input.radius, 'bounds extent'); finiteFloat(value + input.radius, 'bounds extent'); });
-    return { shape: 'sphere', center, radius: input.radius };
-  }
-  assertVec3(input.size, 'size');
-  input.size.forEach((value, i) => {
-    finiteFloat(value, 'size', true);
-    finiteFloat(center[i] - value / 2, 'bounds extent'); finiteFloat(center[i] + value / 2, 'bounds extent');
+  if (input.shape === 'cube') assertVec3(input.size, 'size');
+  center.forEach((value, i) => {
+    const extent = input.shape === 'cube' ? float32(input.size[i], 'size', true) / 2 : float32(input.radius, 'radius', true);
+    float32(Math.abs(value) + extent, 'bounds extent', false);
   });
-  return { shape: 'cube', center, size: [...input.size] };
+  return input.shape === 'cube' ? { shape: 'cube', center, size: [...input.size] } : { shape: 'sphere', center, radius: input.radius };
+}
+
+function extents(bounds: MovementBounds): number[] {
+  return bounds.shape === 'cube' ? bounds.size.map(value => value / 2) : [bounds.radius, bounds.radius, bounds.radius];
 }
 
 export function movementPadding(bounds: MovementBounds, markerRadius: number): number {
-  nonnegative(markerRadius, 'markerRadius');
+  float32(markerRadius, 'markerRadius', false);
   const normalized = normalizeMovementBounds(bounds);
-  const extents = normalized.shape === 'cube' ? normalized.size.map(value => value / 2) : [normalized.radius, normalized.radius, normalized.radius];
-  const scale = Math.max(markerRadius, ...normalized.center.map((value, i) => Math.abs(value) + extents[i]));
+  const half = extents(normalized);
+  const scale = Math.max(markerRadius, ...normalized.center.map((value, i) => Math.abs(value) + half[i]));
   return Math.max(1e-6, scale * 2 ** -20);
 }
 
 export function prepareDomain(bounds: MovementBounds, markerRadius: number, padding: number): MovementDomain {
   const normalized = normalizeMovementBounds(bounds);
-  nonnegative(markerRadius, 'markerRadius'); nonnegative(padding, 'padding');
+  float32(markerRadius, 'markerRadius', false); float32(padding, 'padding', false);
   const inset = markerRadius + padding;
   const radius = normalized.shape === 'sphere' ? normalized.radius - inset : undefined;
-  const half = normalized.shape === 'cube' ? normalized.size.map(value => value / 2 - inset) : [radius!, radius!, radius!];
+  const half = extents(normalized).map(value => value - inset);
   const min = normalized.center.map((value, i) => value - half[i]) as unknown as Vec3;
   const max = normalized.center.map((value, i) => value + half[i]) as unknown as Vec3;
   if (half.some(value => value <= 0) || min.some((value, i) => value >= max[i])) throw new RangeError('Movement bounds have no positive interior room for the marker');
@@ -85,7 +72,7 @@ export function clearsObstacle(point: Vec3, obstacle: TriangleMesh, clearance: n
 
 export function pointInDomain(domain: MovementDomain, point: Vec3): boolean {
   assertVec3(point, 'point');
-  if (domain.shape === 'sphere') return Math.hypot(...point.map((value, i) => value - domain.center[i])) < domain.radius!;
+  if (domain.shape === 'sphere') return magnitude(subtract(point, domain.center)) < domain.radius!;
   return point.every((value, i) => value > domain.min[i] && value < domain.max[i]);
 }
 
@@ -99,10 +86,11 @@ export function rayDomainDistance(domain: MovementDomain, origin: Vec3, directio
     }
     return exit;
   }
-  const relative = origin.map((value, i) => value - domain.center[i]);
-  const a = direction.reduce((sum, value) => sum + value * value, 0);
-  const b = relative.reduce((sum, value, i) => sum + value * direction[i], 0);
-  const c = (Math.hypot(...relative) - domain.radius!) * (Math.hypot(...relative) + domain.radius!);
+  const relative = subtract(origin, domain.center);
+  const a = dot(direction, direction);
+  const b = dot(relative, direction);
+  const distance = magnitude(relative);
+  const c = (distance - domain.radius!) * (distance + domain.radius!);
   const root = Math.sqrt(b * b - a * c);
   return b > 0 ? -c / (b + root) : (-b + root) / a;
 }
@@ -110,6 +98,6 @@ export function rayDomainDistance(domain: MovementDomain, origin: Vec3, directio
 /** Earliest contact up to maxDistance. Tangency is conservatively a contact. */
 export function firstObstacleDistance(origin: Vec3, direction: Vec3, maxDistance: number, bounds: TriangleMesh, requiredDistance: number): number {
   validateRay(origin, direction); validateBounds(bounds);
-  nonnegative(maxDistance, 'maxDistance'); nonnegative(requiredDistance, 'requiredDistance');
+  float32(maxDistance, 'maxDistance', false); float32(requiredDistance, 'requiredDistance', false);
   return Math.min(maxDistance, bounds.firstContact(origin, direction, maxDistance, requiredDistance));
 }

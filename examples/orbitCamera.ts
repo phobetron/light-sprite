@@ -30,6 +30,8 @@ export class OrbitCamera {
     this.pitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, this.pitch + deltaY * 0.006));
   }
 
+  get distance(): number { return this.radius; }
+
   get eye(): Vec3 {
     const horizontalRadius = this.radius * Math.cos(this.pitch);
     return [

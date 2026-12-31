@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from '../support/browser-fixture';
+import { expect, test } from '../support/browser-fixture';
 import { readScene, setRange } from '../support/demo';
 
 test('Demo illumination and shadow controls change pixels while preserving the marker', async ({ demoPage: page }) => {
@@ -62,6 +62,113 @@ test('Touch dragging orbits the scene', async ({ demoPage: page }) => {
   await page.getByRole('button', { name: 'Reset view', exact: true }).click();
 });
 
+test('Pointer attraction and repulsion move the rendered marker in opposite directions', async ({ demoPage: page }) => {
+  const canvas = page.locator('#scene');
+  const movement = page.getByLabel('Movement', { exact: true });
+  const target = page.locator('#pointer-target');
+  await page.getByLabel('Marker light', { exact: true }).uncheck();
+  await page.getByText('Pointer influence', { exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Off', exact: true })).toBeChecked();
+  await expect(page.getByLabel('Strength (%)', { exact: true })).toHaveValue('100');
+  await expect(page.getByLabel('Radius (m)', { exact: true })).toHaveValue('');
+
+  const markerY = () => canvas.evaluate(async element => {
+    if (!(element instanceof HTMLCanvasElement)) throw new Error('Scene canvas is unavailable');
+    const gl = element.getContext('webgl2');
+    if (!gl) throw new Error('WebGL 2 is unavailable');
+    window.dispatchEvent(new Event('resize'));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const { width, height } = element;
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    let total = 0;
+    let count = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] > 245 && pixels[i + 1] > 245 && pixels[i + 2] > 245) {
+        total += Math.floor(i / (width * 4));
+        count++;
+      }
+    }
+    if (!count) throw new Error('The rendered marker is unavailable');
+    return total / (count * height);
+  });
+  const start = await markerY();
+  for (const mode of ['Attract', 'Repel']) {
+    await page.getByRole('radio', { name: mode, exact: true }).check();
+    const box = await canvas.boundingBox();
+    assert.ok(box);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.2);
+    await expect(target).toBeHidden();
+    assert.equal(await markerY(), start, 'The pointer never resumes paused movement');
+    // Toggle the keyboard-accessible control while retaining the real mouse's scene position.
+    await movement.press('Space');
+    await expect(target).toBeVisible();
+    await expect(target).toHaveAttribute('data-mode', mode.toLowerCase());
+    await expect.poll(async () => {
+      const offset = (await markerY()) - start;
+      return mode === 'Attract' ? offset : -offset;
+    }).toBeGreaterThan(0.015);
+    await movement.press('Space');
+    await expect(target).toBeHidden();
+    await page.getByRole('button', { name: 'Reset marker', exact: true }).click();
+    assert.equal(await markerY(), start);
+  }
+});
+
+test('The pointer guide follows mouse hover and clears during orbit, touch, exit, blur, and Off', async ({ demoPage: page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText('Pointer influence', { exact: true }).click();
+  const canvas = page.locator('#scene');
+  const target = page.locator('#pointer-target');
+  const mode = page.getByRole('radio', { name: 'Attract', exact: true });
+  const radius = page.getByLabel('Radius (m)', { exact: true });
+  await mode.check();
+  await radius.fill('0');
+  await expect(radius).toHaveAttribute('aria-invalid', 'true');
+  await radius.fill('4');
+  await expect(radius).not.toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('Shadows', { exact: true }).uncheck();
+  await page.getByLabel('Movement', { exact: true }).check();
+  const box = await canvas.boundingBox();
+  assert.ok(box && box.y >= 0 && box.y + box.height < 844);
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await expect(target).toBeVisible();
+  await page.mouse.move(x + 25, y + 15);
+  await expect.poll(async () => {
+    const position = await target.boundingBox();
+    return position && Math.abs(position.x + position.width / 2 - x - 25) < 1 &&
+      Math.abs(position.y + position.height / 2 - y - 15) < 1;
+  }).toBe(true);
+  await page.mouse.down();
+  await expect(target).toBeHidden();
+  await page.mouse.move(x - 45, y + 20);
+  await page.mouse.up();
+  await expect(target).toBeVisible();
+  await page.mouse.move(1, y);
+  await expect(target).toBeHidden();
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 20, y }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(target).toBeHidden();
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await cdp.detach();
+
+  await page.mouse.move(x, y);
+  await expect(target).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(target).toBeHidden();
+  await page.mouse.move(x + 5, y);
+  await expect(target).toBeVisible();
+  await page.getByRole('radio', { name: 'Off', exact: true }).press('Space');
+  await expect(target).toBeHidden();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+});
+
 test('Demo rendering recovers after context loss', async ({ demoPage: page }) => {
   await page.getByRole('button', { name: 'Add sprite' }).click();
   const lit = await readScene(page);
@@ -95,27 +202,39 @@ test('Movement, glow, and flicker controls update rendering and schedule frames'
   const noGlow = await readScene(page);
   assert.ok(noGlow.luminance < lit.luminance, 'Glow toggle removes halo light from the image');
   await page.getByLabel('Glow', { exact: true }).check();
-  await page.getByText('Effect settings', { exact: true }).click();
-  await page.getByLabel('Movement', { exact: true }).check();
-  await setRange(page, 'Movement pace', '2');
-  await setRange(page, 'Speed variation (%)', '30');
-  await setRange(page, 'Stop chance (%)', '50');
-  assert.equal(await page.locator('#movement-speed-value').textContent(), '2.00×', 'Movement UI uses a relative pace');
-  assert.equal(await page.locator('#movement-variation-value').textContent(), '30%', 'Speed variation UI updates');
-  assert.equal(await page.locator('#movement-stops-value').textContent(), '50%', 'Stop chance UI updates');
+  const movementSettings = page.getByText('Movement settings', { exact: true });
+  await movementSettings.click();
+  const movement = page.getByLabel('Movement', { exact: true });
+  await movement.check();
+  await page.getByLabel('Target speed (m/s) maximum', { exact: true }).fill('');
+  await page.getByLabel('Target speed (m/s) minimum or fixed', { exact: true }).fill('2');
+  await page.getByLabel('Stop chance (%)', { exact: true }).fill('0');
   const beforeMovement = await readScene(page);
-  await page.waitForTimeout(300);
-  assert.notEqual((await readScene(page)).checksum, beforeMovement.checksum, 'The host schedules movement frames and updates illumination');
-  await page.getByLabel('Movement', { exact: true }).uncheck();
-  assert.equal(await page.getByLabel('Movement pace', { exact: true }).isDisabled(), true, 'Paused motion disables pace controls');
+  await expect.poll(async () => (await readScene(page)).checksum, {
+    message: 'The host schedules movement frames and updates illumination',
+  }).not.toBe(beforeMovement.checksum);
+  await movement.uncheck();
+  await movementSettings.click();
   await page.getByRole('button', { name: 'Reset marker', exact: true }).click();
   assert.equal((await readScene(page)).checksum, lit.checksum, 'Pausing and resetting the marker restores the initial scene');
+  await page.getByText('Effect settings', { exact: true }).click();
   await setRange(page, 'Glow radius (cm)', '50');
   assert.ok((await readScene(page)).luminance > lit.luminance, 'Glow radius control changes the rendered halo');
   await setRange(page, 'Glow radius (cm)', '25');
+  const flickerSettings = page.getByText('Flicker settings', { exact: true });
+  await flickerSettings.click();
   await page.getByLabel('Flicker', { exact: true }).check();
-  await setRange(page, 'Flicker strength (%)', '80');
-  await setRange(page, 'Flicker speed (changes/s)', '4');
+  await page.getByLabel('Depth (%) maximum', { exact: true }).fill('');
+  await page.getByLabel('Depth (%) minimum or fixed', { exact: true }).fill('80');
+  await page.getByLabel('Dim time (s) maximum', { exact: true }).fill('');
+  await page.getByLabel('Dim time (s) minimum or fixed', { exact: true }).fill('0.4');
+  await page.getByLabel('Recovery time (s) maximum', { exact: true }).fill('');
+  await page.getByLabel('Recovery time (s) minimum or fixed', { exact: true }).fill('0.4');
+  await page.getByLabel('Steady time (s) maximum', { exact: true }).fill('');
+  await page.getByLabel('Steady time (s) minimum or fixed', { exact: true }).fill('0');
+  await page.getByLabel('Burst chance (%)', { exact: true }).fill('0');
+  await page.getByLabel('Seed', { exact: true }).fill('0');
+  await flickerSettings.click();
   const animated = await readScene(page);
   let varied = false;
   for (let sample = 0; sample < 12; sample++) {
@@ -127,36 +246,209 @@ test('Movement, glow, and flicker controls update rendering and schedule frames'
   assert.equal((await readScene(page)).checksum, lit.checksum, 'Disabling flicker restores steady lighting, marker, and halo');
 });
 
+test('Holding a keyboard stimulus changes the rendered light and release restores paused sprites', async ({ demoPage: page }) => {
+  const hold = page.getByRole('button', { name: 'Hold to react' });
+  const status = page.locator('#stimulus-status');
+  await page.getByRole('button', { name: 'Add sprite' }).click();
+  await setRange(page, 'Movement transition (s)', '0');
+  await setRange(page, 'Flicker transition (s)', '0.65');
+  assert.equal(await page.locator('#movement-transition-value').textContent(), '0.00 s');
+  assert.equal(await page.locator('#flicker-transition-value').textContent(), '0.65 s');
+  const before = await readScene(page);
+
+  await hold.focus();
+  await page.keyboard.down('Space');
+  await expect(status).toHaveText('Stimulus active');
+  await expect.poll(async () => (await readScene(page)).luminance, {
+    intervals: [125, 175, 225],
+    message: 'A held stimulus dims the rendered lights',
+  }).toBeLessThan(before.luminance * 0.94);
+  await expect(page.getByLabel('Flicker', { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel('Movement', { exact: true })).not.toBeChecked();
+
+  await page.keyboard.up('Space');
+  await expect(status).toHaveText('Stimulus idle');
+  await expect.poll(async () => (await readScene(page)).checksum, {
+    message: 'Flicker ramps out and both paused markers remain at their original positions',
+  }).toBe(before.checksum);
+});
+
+test('A stimulus interrupts a long steady flicker interval and restores it on release', async ({ demoPage: page }) => {
+  const hold = page.getByRole('button', { name: 'Hold to react' });
+  const flicker = page.getByLabel('Flicker', { exact: true });
+  const settings = page.getByText('Flicker settings', { exact: true });
+  const before = await readScene(page);
+  await settings.click();
+  await flicker.check();
+  await page.getByLabel('Steady time (s) maximum', { exact: true }).fill('');
+  await page.getByLabel('Steady time (s) minimum or fixed', { exact: true }).fill('30');
+  await page.getByLabel('Seed', { exact: true }).fill('0');
+  await settings.click();
+  await setRange(page, 'Flicker transition (s)', '0.2');
+  assert.equal((await readScene(page)).checksum, before.checksum);
+
+  await hold.focus();
+  await page.keyboard.down('Enter');
+  await expect.poll(async () => (await readScene(page)).luminance, {
+    intervals: [125, 175, 225],
+    message: 'A new dip begins without waiting for the configured steady interval to end',
+  }).toBeLessThan(before.luminance * 0.94);
+  await page.keyboard.up('Enter');
+  await expect.poll(async () => (await readScene(page)).checksum).toBe(before.checksum);
+  await expect(flicker).toBeChecked();
+});
+
+test('Mouse and touch stimuli release outside the control and when cancelled', async ({ demoPage: page }) => {
+  const hold = page.getByRole('button', { name: 'Hold to react' });
+  const status = page.locator('#stimulus-status');
+  await setRange(page, 'Flicker transition (s)', '0');
+  await hold.scrollIntoViewIfNeeded();
+  const box = await hold.boundingBox();
+  assert.ok(box);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await expect(status).toHaveText('Stimulus active');
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await expect(status).toHaveText('Stimulus idle');
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await expect(status).toHaveText('Stimulus active');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+  await expect(status).toHaveText('Stimulus idle');
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await cdp.detach();
+
+  await hold.focus();
+  await page.keyboard.down('Enter');
+  await expect(status).toHaveText('Stimulus active');
+  await page.locator('#scene').focus();
+  await expect(status).toHaveText('Stimulus idle');
+  await page.keyboard.up('Enter');
+});
+
 test('The scene redraws at a narrow viewport', async ({ demoPage: page }) => {
   const lit = await readScene(page);
   await page.setViewportSize({ width: 390, height: 844 });
   const narrow = await readScene(page);
   assert.ok(narrow.width > 0 && narrow.width < lit.width && narrow.white > 0, 'Responsive canvas redraws at a narrow viewport');
+  for (const [summary, toggle, seedLabel] of [
+    ['Flicker settings', 'Flicker', 'Seed'],
+    ['Movement settings', 'Movement', 'Movement seed'],
+  ]) {
+    const settings = page.getByText(summary, { exact: true });
+    await settings.click();
+    await page.getByLabel(toggle, { exact: true }).check();
+    const seed = page.getByLabel(seedLabel, { exact: true });
+    await seed.scrollIntoViewIfNeeded();
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const preview = await page.locator('#scene').boundingBox();
+    const field = await seed.boundingBox();
+    assert.ok(preview && field && preview.y >= 0 && preview.y + preview.height < field.y && field.y + field.height <= 844);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.getByLabel(toggle, { exact: true }).uncheck();
+    await settings.click();
+  }
 });
 
-test('Random steady intervals use distinct bounds and toggle with flicker', async ({ demoPage: page }) => {
-  await page.getByText('Effect settings', { exact: true }).click();
+test('Flicker settings accept fixed values, increasing ranges, and an explicit seed', async ({ demoPage: page }) => {
+  await page.getByText('Flicker settings', { exact: true }).click();
   const flicker = page.getByLabel('Flicker', { exact: true });
-  const intervals = page.getByLabel('Random steady intervals');
-  const minimum = page.getByLabel('Minimum steady time (s)');
-  const maximum = page.getByLabel('Maximum steady time (s)');
-  assert.ok(await intervals.isDisabled());
+  const minimum = page.getByLabel('Steady time (s) minimum or fixed', { exact: true });
+  const maximum = page.getByLabel('Steady time (s) maximum', { exact: true });
+  const dimMax = page.getByLabel('Dim time (s) maximum', { exact: true });
+  const recoveryMax = page.getByLabel('Recovery time (s) maximum', { exact: true });
+  const error = page.locator('#flicker-error');
+  assert.ok(await minimum.isDisabled());
   await flicker.check();
-  assert.ok(await minimum.isDisabled() && await maximum.isDisabled());
-  await intervals.check();
-  await setRange(page, 'Flicker speed (changes/s)', '12.5');
-  assert.equal(await page.locator('#flicker-speed-value').textContent(), '12.5/s');
-  await setRange(page, 'Minimum steady time (s)', '1.2');
-  assert.equal(await maximum.inputValue(), '1.25');
-  await setRange(page, 'Maximum steady time (s)', '0.5');
-  assert.equal(await minimum.inputValue(), '0.45');
-  assert.equal(await page.locator('#steady-min-value').textContent(), '0.45 s');
+  assert.equal(await minimum.inputValue(), '0.8');
+  assert.equal(await maximum.inputValue(), '3');
+  await maximum.fill('0.8');
+  assert.match(await error.textContent() ?? '', /larger maximum for Steady time/);
+  await maximum.fill('');
+  await minimum.fill('0');
+  assert.equal(await error.textContent(), '');
+
+  await dimMax.fill('');
+  await page.getByLabel('Dim time (s) minimum or fixed', { exact: true }).fill('0');
+  assert.equal(await error.textContent(), '');
+  await recoveryMax.fill('');
+  const recovery = page.getByLabel('Recovery time (s) minimum or fixed', { exact: true });
+  await recovery.fill('0');
+  assert.match(await error.textContent() ?? '', /cannot both be fixed at zero/);
+  await recovery.fill('0.4');
+
+  await maximum.fill('1');
+  await page.getByLabel('Burst chance (%)', { exact: true }).fill('25');
+  await page.getByLabel('Dips per burst maximum', { exact: true }).fill('');
+  await page.getByLabel('Dips per burst minimum or fixed', { exact: true }).fill('3');
+  await page.getByLabel('Burst gap (s) maximum', { exact: true }).fill('0.1');
+  const seed = page.getByLabel('Seed', { exact: true });
+  await seed.fill('0');
+  assert.equal(await error.textContent(), '');
   await page.getByRole('button', { name: 'Add sprite' }).click();
   assert.equal((await readScene(page)).error, 0);
-  await intervals.uncheck();
-  assert.ok(await minimum.isDisabled() && await maximum.isDisabled());
   await flicker.uncheck();
-  assert.ok(await intervals.isDisabled());
+  assert.ok(await minimum.isDisabled() && await seed.isDisabled());
+  assert.equal(await seed.inputValue(), '0');
+});
+
+test('Movement settings accept fixed values, increasing ranges, and an explicit seed', async ({ demoPage: page }) => {
+  await page.getByText('Movement settings', { exact: true }).click();
+  const movement = page.getByLabel('Movement', { exact: true });
+  const minimum = page.getByLabel('Target speed (m/s) minimum or fixed', { exact: true });
+  const maximum = page.getByLabel('Target speed (m/s) maximum', { exact: true });
+  const distance = page.getByLabel('Destination spacing (m) minimum or fixed', { exact: true });
+  const angle = page.getByLabel('Turn angle (°) maximum', { exact: true });
+  const durationMin = page.getByLabel('Stop duration (s) minimum or fixed', { exact: true });
+  const durationMax = page.getByLabel('Stop duration (s) maximum', { exact: true });
+  const chance = page.getByLabel('Stop chance (%)', { exact: true });
+  const seed = page.getByLabel('Movement seed', { exact: true });
+  const error = page.locator('#movement-error');
+
+  assert.ok(await minimum.isDisabled());
+  await movement.check();
+  assert.equal(await minimum.inputValue(), '0.45');
+  assert.equal(await maximum.inputValue(), '0.8');
+  assert.equal(await distance.inputValue(), '0.8');
+  assert.equal(await angle.inputValue(), '110');
+  assert.equal(await durationMin.inputValue(), '0.2');
+  assert.equal(await durationMax.inputValue(), '0.8');
+  assert.equal(await chance.inputValue(), '25');
+  assert.equal(await seed.inputValue(), '');
+
+  await maximum.fill('0.45');
+  assert.match(await error.textContent() ?? '', /larger maximum for Target speed/);
+  await maximum.fill('');
+  await minimum.fill('0');
+  assert.match(await error.textContent() ?? '', /positive value.*Target speed/);
+  await minimum.fill('1');
+  await distance.fill('0');
+  assert.match(await error.textContent() ?? '', /Destination spacing/);
+  await distance.fill('1.2');
+  await angle.fill('181');
+  assert.match(await error.textContent() ?? '', /Turn angle/);
+  await angle.fill('180');
+  await durationMax.fill('');
+  await durationMin.fill('0');
+  await chance.fill('100');
+  await seed.fill('4294967296');
+  assert.match(await error.textContent() ?? '', /Movement seed/);
+  await seed.fill('0');
+  assert.equal(await error.textContent(), '');
+
+  await page.getByRole('button', { name: 'Add sprite' }).click();
+  assert.equal((await readScene(page)).error, 0);
+  await movement.uncheck();
+  assert.ok(await minimum.isDisabled() && await seed.isDisabled());
+  assert.equal(await seed.inputValue(), '0');
+  await movement.check();
+  assert.equal(await minimum.inputValue(), '1');
+  assert.equal(await maximum.inputValue(), '');
+  assert.equal(await error.textContent(), '');
 });
 
 test('Adding and removing sprites changes the lit scene and supports an empty group', async ({ demoPage: page }) => {
@@ -215,9 +507,8 @@ test('Multiple sprites inherit controls, resize and reset to distinct positions'
   await glow.uncheck();
   assert.equal((await readScene(page)).checksum, paused.checksum, 'New sprites inherited the disabled glow setting');
   await movement.check();
-  await page.waitForTimeout(300);
+  await expect.poll(async () => (await readScene(page)).checksum).not.toBe(paused.checksum);
   await movement.uncheck();
-  assert.notEqual((await readScene(page)).checksum, paused.checksum);
   await page.getByRole('button', { name: 'Reset markers' }).click();
   assert.equal((await readScene(page)).checksum, paused.checksum, 'All paused sprites return to their own starts');
   await page.setViewportSize({ width: 800, height: 800 });

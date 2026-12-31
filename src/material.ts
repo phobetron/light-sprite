@@ -1,3 +1,4 @@
+import { unitInterval as unit } from './math';
 import type { MutableVec3, Vec3 } from './types';
 
 /** Renderer-independent surface parameters for the material-aware GLSL helpers. */
@@ -22,10 +23,6 @@ export interface LightSpriteMaterialSnapshot extends LightSpriteMaterial {
   specularReflectance: MutableVec3;
 }
 
-function unit(value: number, name: string): number {
-  if (!Number.isFinite(value) || value < 0 || value > 1) throw new RangeError(`${name} must be finite and between zero and one`);
-  return value;
-}
 function color(value: Vec3, name: string): MutableVec3 {
   if (!Array.isArray(value) || value.length !== 3) throw new TypeError(`${name} must contain three components`);
   return [unit(value[0], name), unit(value[1], name), unit(value[2], name)];

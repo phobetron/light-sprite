@@ -219,9 +219,9 @@ test('caller clock dims marker, halo and receiver coherently', async ({ gpuPage 
         };
         const receiverBright = receiver();
         check(receiverBright > 10 && receiverBright < 100, 'Consumer fixture has unsaturated direct lighting');
-        source.setFlicker({ depth: 0.8, speed: 2, seed: 17 });
+        source.setFlicker({ depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5, seed: 17 });
         check(source.isFlickering && source.brightness === 1, 'Enabling flicker starts fully bright and requests continuous caller frames');
-        const twin = sprite({ flicker: { depth: 0.8, speed: 2, seed: 17 } });
+        const twin = sprite({ flicker: { depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5, seed: 17 } });
         for (let i = 0; i < 32 && source.brightness > 0.65; i++) {
           source.update(0.125);
           twin.update(0.125);
@@ -243,22 +243,36 @@ test('caller clock dims marker, halo and receiver coherently', async ({ gpuPage 
         check(!source.isFlickering && source.brightness === 1 && source.light.intensity === 1, 'Disabling flicker restores base intensity immediately');
         equal(render(source), glowing, 'Disabling flicker restores marker and halo pixels');
         equal(receiver(), receiverBright, 'Disabling flicker restores consumer illumination');
-        source.setFlicker({ steadyDuration: [0.5, 1], speed: 8, seed: 0 });
+        source.setFlicker({ steadyDuration: 0.5, dimDuration: 0.125, recoveryDuration: 0.125, seed: 0 });
         source.update(0.375);
         check(source.isFlickering && source.brightness === 1, 'Steady intervals keep the caller clock running');
         equal(render(source), glowing, 'The body and halo hold at full brightness');
         equal(receiver(), receiverBright, 'The receiver holds at full brightness');
         source.update(0.25);
         const dip = source.brightness;
-        check(dip < 0.65, 'The first seeded interval leads to a fast dip');
+        check(dip < 0.65, 'The first steady interval leads to a fast dip');
         const dipped = render(source);
         near(dipped.center[0], 255 * dip, 2, 'The body follows the dip');
         near(dipped.ring[0], glowing.ring[0] * dip, haloTolerance(dip), 'The halo follows the dip');
         near(receiver(), receiverBright * dip, 2, 'The receiver follows the dip');
-        throws(() => source.setFlicker({ steadyDuration: [1, 1] }), 'Fixed intervals are rejected');
+        throws(() => source.setFlicker({ steadyDuration: [1, 0] }), 'Reversed ranges are rejected');
         equal(source.brightness, dip, 'Invalid timing edits leave the dip intact');
         source.update(0.125);
         equal(source.brightness, 1, 'The dip ends at full brightness');
+        source.setFlicker({ depth: [0.4, 0.8], burst: { probability: 1, count: 3, interval: 0.0625 } });
+        source.update(0.625);
+        const firstDip = source.brightness;
+        source.update(0.125);
+        equal(source.brightness, 1, 'Burst dips meet at full brightness');
+        source.update(0.0625);
+        equal(source.brightness, 1, 'The interval separates consecutive dips');
+        source.update(0.125);
+        const secondDip = source.brightness;
+        check(secondDip < 1 && secondDip !== firstDip, 'The next dip has a new depth');
+        const burst = render(source);
+        near(burst.center[0], 255 * secondDip, 2, 'The body follows the burst');
+        near(burst.ring[0], glowing.ring[0] * secondDip, haloTolerance(secondDip), 'The halo follows the burst');
+        near(receiver(), receiverBright * secondDip, 2, 'The receiver follows the burst');
         source.setFlicker({ depth: 0 });
         check(!source.isFlickering, 'Zero depth does not require continuous frames');
       } finally {
@@ -339,7 +353,7 @@ test('context restoration rebuilds marker and halo without resetting flicker', a
     const { canvas, gl, sprite, vp, render, draw } = harness;
     try {
       const source = sprite({ position: [0, 0, 0.5], light: { intensity: 1 }, glow: true });
-      source.setFlicker({ depth: 0.8, speed: 2, seed: 17 });
+      source.setFlicker({ depth: 0.8, dimDuration: 0.5, recoveryDuration: 0.5, seed: 17 });
       source.update(0.625);
       const recoveringBrightness = source.brightness;
       const recoveringPixels = render(source);

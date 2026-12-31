@@ -1,14 +1,106 @@
 import type { Mat4, Vec3 } from './types';
 
+/** A constant or a fresh uniform sample between the two bounds. */
+export type Range = number | readonly [min: number, max: number];
+
+/** Duration in seconds for a live change. Omit to keep the current phase. */
+export interface TransitionOptions { transition: number }
+
+export function transitionTime(options?: TransitionOptions): number | undefined {
+  return options === undefined ? undefined : duration(options?.transition, 'transition');
+}
+
+/** Compare resolved settings, whose keys are fixed by their respective resolvers. */
+export function same<T>(a: T, b: T): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  for (const key in a) if (!same(a[key], b[key])) return false;
+  return true;
+}
+
+export function range(value: Range, name: string, validate = duration): Range {
+  if (typeof value === 'number') return validate(value, name);
+  if (!Array.isArray(value) || value.length !== 2 || !(value[0] < value[1])) {
+    throw new RangeError(`${name} must be a number or an increasing pair`);
+  }
+  return Object.freeze([validate(value[0], name), validate(value[1], name)] as const);
+}
+
+function duration(value: number, name: string): number {
+  return float32(value, name, value !== 0);
+}
+
+/** Mulberry32 output for the caller's current state. */
+function randomValue(value: number): number {
+  value = Math.imul(value ^ value >>> 15, value | 1);
+  value ^= value + Math.imul(value ^ value >>> 7, value | 61);
+  return ((value ^ value >>> 14) >>> 0) / 4294967296;
+}
+export class Sampler {
+  constructor(public state: number) {}
+
+  random(): number {
+    this.state = (this.state + 0x6d2b79f5) >>> 0;
+    return randomValue(this.state);
+  }
+
+  sample(value: Range, count = false): number {
+    if (typeof value === 'number') return value;
+    const [min, max] = value;
+    return count ? min + Math.floor(this.random() * (max - min + 1)) : min + this.random() * (max - min);
+  }
+
+  chance(p: number): boolean {
+    return p === 1 || (p > 0 && this.random() < p);
+  }
+}
+
+export const subtract = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+export const magnitude = (v: Vec3): number => Math.hypot(v[0], v[1], v[2]);
+export const normalize = (v: Vec3): Vec3 => {
+  const length = magnitude(v);
+  if (!Number.isFinite(length) || length === 0) throw new RangeError('Camera direction and up must define a finite basis');
+  return [v[0] / length, v[1] / length, v[2] / length];
+};
+export const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export function unitInterval(value: number, name: string): number {
+  if (!Number.isFinite(value) || value < 0 || value > 1) throw new RangeError(`${name} must be finite and between zero and one`);
+  return value;
+}
+export function uint32(value: number, name: string): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new RangeError(`${name} must be a uint32`);
+  return value;
+}
+export function float32(value: number, name: string, positive: boolean): number {
+  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || (positive ? value <= 0 || Math.fround(value) <= 0 : value < 0)) {
+    throw new RangeError(`${name} must be a finite ${positive ? 'positive ' : 'nonnegative '}float32 number`);
+  }
+  return value;
+}
 export function assertVec3(value: Vec3, name: string): void {
-  if (!value || value.length !== 3 || !Array.from(value).every(Number.isFinite)) {
+  if (!value || value.length !== 3 || !Number.isFinite(value[0]) || !Number.isFinite(value[1]) || !Number.isFinite(value[2])) {
     throw new RangeError(`${name} must contain three finite numbers`);
   }
 }
-export function assertMatrix(value: Mat4, name = 'matrix'): void {
-  if (!value || value.length !== 16 || !Array.from(value).every(Number.isFinite)) {
-    throw new RangeError(`${name} must contain sixteen finite numbers`);
+export function assertFloat32(values: ArrayLike<number>, name: string): void {
+  for (let i = 0; i < values.length; i++) {
+    if (!Number.isFinite(Math.fround(values[i]))) throw new RangeError(`${name} must fit finite float32 values`);
   }
+}
+export function assertPosition(value: Vec3, name = 'position'): void {
+  assertVec3(value, name);
+  assertFloat32(value, name);
+}
+export function assertMatrix(value: Mat4, name = 'matrix'): void {
+  if (!value || value.length !== 16) throw new RangeError(`${name} must contain sixteen finite numbers`);
+  for (let i = 0; i < 16; i++) {
+    if (!Number.isFinite(value[i])) throw new RangeError(`${name} must contain sixteen finite numbers`);
+  }
+}
+export function assertAffine(matrix: Mat4): void {
+  assertMatrix(matrix);
+  if (matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0 || matrix[15] !== 1) throw new RangeError('Expected an affine matrix');
 }
 export function identityMatrix(): Float32Array {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
@@ -45,13 +137,6 @@ export function perspectiveMatrix(fovY: number, aspect: number, near: number, fa
 }
 export function lookAtMatrix(eye: Vec3, target: Vec3, up: Vec3 = [0, 1, 0]): Float32Array {
   assertVec3(eye, 'eye'); assertVec3(target, 'target'); assertVec3(up, 'up');
-  const normalize = (v: Vec3): Vec3 => {
-    const length = Math.hypot(...v);
-    if (!Number.isFinite(length) || length === 0) throw new RangeError('Camera direction and up must define a finite basis');
-    return [v[0] / length, v[1] / length, v[2] / length];
-  };
-  const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const z = normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]);
   const x = normalize(cross(normalize(up), z));
   const y = cross(z, x);

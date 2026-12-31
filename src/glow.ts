@@ -1,11 +1,11 @@
-import { assertMatrix } from './math';
+import { assertMatrix, cross, dot, normalize } from './math';
 import type { Mat4, Vec3 } from './types';
 
 export const GLOW_LAYERS = 16;
 
 /** Direction in which conventional framebuffer depth increases. */
 export function glowDepthDirection(viewProjection: Mat4, right: Vec3, up: Vec3): Vec3 {
-  const normal: Vec3 = [right[1] * up[2] - right[2] * up[1], right[2] * up[0] - right[0] * up[2], right[0] * up[1] - right[1] * up[0]];
+  const normal = cross(right, up);
   const orientation = viewProjection[2] * normal[0] + viewProjection[6] * normal[1] + viewProjection[10] * normal[2];
   if (!Number.isFinite(orientation) || orientation === 0) throw new RangeError('Glow camera must define a forward depth direction.');
   const sign = Math.sign(orientation);
@@ -59,17 +59,10 @@ void main() {
  */
 export function glowBillboardBasis(viewProjection: Mat4): { right: Vec3; up: Vec3 } {
   assertMatrix(viewProjection, 'viewProjection');
-  const normalize = (value: Vec3): Vec3 => {
-    const length = Math.hypot(...value);
-    if (!Number.isFinite(length) || length === 0) {
-      throw new RangeError('Glow camera must define nonzero independent right and up vectors.');
-    }
-    return [value[0] / length, value[1] / length, value[2] / length];
-  };
   const right = normalize([viewProjection[0], viewProjection[4], viewProjection[8]]);
   const rowUp = normalize([viewProjection[1], viewProjection[5], viewProjection[9]]);
-  const dot = right[0] * rowUp[0] + right[1] * rowUp[1] + right[2] * rowUp[2];
-  const orthogonal: Vec3 = [rowUp[0] - dot * right[0], rowUp[1] - dot * right[1], rowUp[2] - dot * right[2]];
+  const projection = dot(right, rowUp);
+  const orthogonal: Vec3 = [rowUp[0] - projection * right[0], rowUp[1] - projection * right[1], rowUp[2] - projection * right[2]];
   if (Math.hypot(...orthogonal) < 1e-7) {
     throw new RangeError('Glow camera must define nonzero independent right and up vectors.');
   }

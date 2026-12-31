@@ -17,6 +17,7 @@ vec3 lightSpriteSafeNormalize(vec3 value) {
 }
 `;
 
+// Account for depth variation between neighbouring rays at grazing angles.
 const shadowGLSL = `
 uniform highp samplerCube u_lightSpriteShadowMap;
 uniform float u_lightSpriteShadowFar;
@@ -29,7 +30,6 @@ float lightSpriteShadowVisibility(vec3 worldPosition, vec3 worldNormal) {
   vec3 direction = worldPosition - u_lightSpritePosition;
   float distanceFromLight = length(direction);
   if (distanceFromLight < 0.000001) return 1.0;
-  // Account for depth variation between neighbouring rays at grazing angles.
   float cosine = clamp(dot(lightSpriteSafeNormalize(worldNormal), -direction / distanceFromLight), 0.0, 1.0);
   float slope = sqrt(max(1.0 - cosine * cosine, 0.0)) / max(cosine, 0.05);
   float footprint = 2.0 * distanceFromLight * u_lightSpriteShadowTexelSize;
@@ -40,6 +40,11 @@ float lightSpriteShadowVisibility(vec3 worldPosition, vec3 worldNormal) {
 }
 `;
 
+// Radiance excludes visibility, the surface cosine and ambient light.
+// The matte overload preserves the original brightness convention. Materials
+// use Cook-Torrance with GGX, height-correlated Smith and Schlick Fresnel.
+// The cross product avoids cancellation near sharp peaks. View direction
+// points from the surface towards the world-space camera.
 const helpersGLSL = `
 struct LightSpriteMaterial {
   vec3 baseColor;
@@ -67,7 +72,6 @@ vec3 lightSpriteDirection(vec3 worldPosition) {
   return lightSpriteSafeNormalize(u_lightSpritePosition - worldPosition);
 }
 
-// Radiance excludes visibility, the surface cosine, and ambient lighting.
 vec3 lightSpriteRadiance(vec3 worldPosition) {
   vec3 offset = u_lightSpritePosition - worldPosition;
   float distanceSquared = dot(offset, offset);
@@ -85,14 +89,12 @@ LightSpriteLightSample lightSpriteSample(vec3 worldPosition, vec3 worldNormal) {
     lightSpriteShadowVisibility(worldPosition, worldNormal));
 }
 
-// Preserve the original matte brightness convention for existing shaders.
 vec3 lightSpriteShade(vec3 baseColor, vec3 worldPosition, vec3 worldNormal) {
   LightSpriteLightSample light = lightSpriteSample(worldPosition, worldNormal);
   float diffuse = max(dot(lightSpriteSafeNormalize(worldNormal), light.direction), 0.0);
   return baseColor * (u_lightSpriteAmbient + light.radiance * diffuse * light.visibility);
 }
 
-// Cook-Torrance: GGX distribution, height-correlated Smith visibility, Schlick Fresnel.
 vec3 lightSpriteShade(LightSpriteMaterial material, vec3 worldPosition, vec3 worldNormal, vec3 viewDirection) {
   vec3 baseColor = clamp(material.baseColor, 0.0, 1.0);
   vec3 result = baseColor * u_lightSpriteAmbient;
@@ -108,7 +110,6 @@ vec3 lightSpriteShade(LightSpriteMaterial material, vec3 worldPosition, vec3 wor
   float roughness = clamp(material.roughness, 0.045, 1.0);
   float alpha = roughness * roughness;
   float alphaSquared = alpha * alpha;
-  // The cross product avoids cancellation of 1 - nDotH squared near sharp peaks.
   vec3 normalCrossHalf = cross(normal, halfDirection);
   float denominator = dot(normalCrossHalf, normalCrossHalf) + alphaSquared * nDotH * nDotH;
   float distribution = alphaSquared / (3.1415926536 * denominator * denominator);
@@ -122,7 +123,6 @@ vec3 lightSpriteShade(LightSpriteMaterial material, vec3 worldPosition, vec3 wor
   return result + (diffuse + specular) * light.radiance * nDotL * light.visibility;
 }
 
-// View direction points from the surface toward the world-space camera.
 vec3 lightSpriteShade(LightSpriteMaterial material, vec3 worldPosition, vec3 worldNormal) {
   return lightSpriteShade(material, worldPosition, worldNormal, u_lightSpriteCameraPosition - worldPosition);
 }

@@ -11,5 +11,6 @@ export type { PointLight, PointLightSnapshot, PointLightOptions, LightingOptions
 export { createLightSprite, createLightSpriteGroup } from './sprite';
 export type { LightSprite, LightSpriteSnapshot, LightSpriteOptions, LightSpriteGroup, LightSpriteGroupOptions, LightSpriteMemberOptions, ModelSource } from './sprite';
 export type { ShadowOptions } from './shadows';
+export type { Range, TransitionOptions } from './math';
 export type { GlowOptions, FlickerOptions, ResolvedGlow, ResolvedFlicker } from './effects';
-export type { MovementBounds, MovementOptions, ResolvedMovement, MovementSphere } from './movement';
+export type { MovementBounds, MovementInfluence, MovementOptions, ResolvedMovement, MovementSphere } from './movement';
