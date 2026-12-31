@@ -3,13 +3,14 @@ import { createBoxGeometry, createSphereGeometry } from './geometry';
 import { assertMatrix, assertVec3, identityMatrix, translationMatrix } from './math';
 import type { LightingOptions, PointLight, PointLightOptions, PointLightSnapshot } from './lighting';
 import type { Bounds3, Geometry, Mat4, MutableVec3, PositionSource, Vec3 } from './types';
-import { createProgram, readPositions, type BufferPositionSource } from './webgl';
+import { readPositions, type BufferPositionSource } from './webgl';
 import { snapshotTriangles } from './modelGeometry';
 import { createTriangleMesh, type TriangleMesh } from './triangleMesh';
 import { createLightingGLSL } from './lighting';
 import { createShadowMap, type ShadowOptions } from './shadows';
 import { FlickerClock, resolveFlicker, resolveGlow, type GlowOptions, type FlickerOptions, type ResolvedGlow, type ResolvedFlicker } from './effects';
-import { createGlowRenderer, type GlowRenderer } from './glow';
+import { glowNormalization } from './glow';
+import { createMarkerRenderer, type MarkerInstance } from './markers';
 import { createMovement, type MovementController, type MovementOptions, type ResolvedMovement, type MovementSphere } from './movement';
 
 export interface ModelSource {
@@ -22,24 +23,47 @@ export interface ModelSource {
   obstacle?: boolean;
 }
 
-export interface LightSpriteOptions {
-  /** World coordinates, in metres by convention. Default: [0, 0, 0]. */
-  position?: Vec3;
+/** Geometry and rendering resources shared by all members. */
+export interface LightSpriteGroupOptions {
   /** Built-in shape or borrowed triangle geometry. Default: sphere. */
   marker?: 'sphere' | 'cube' | Geometry;
   /** Built-in diameter / cube side, in world units. Default: 0.1. */
   diameter?: number;
-  light?: PointLightOptions;
   /** Existing models; their local bounds are calculated automatically. */
   models?: readonly ModelSource[];
   /** Optional cached hard point-light shadows from registered triangle models. */
   shadows?: boolean | ShadowOptions;
+}
+
+/** Per-source properties. Omitted seeds follow the order of addition within a group. */
+export interface LightSpriteMemberOptions {
+  /** World coordinates, in metres by convention. Default: [0, 0, 0]. */
+  position?: Vec3;
+  light?: PointLightOptions;
   /** Optional soft world-space halo. Disabled by default. */
   glow?: boolean | GlowOptions;
   /** Optional seeded brightness variation. Disabled by default. */
   flicker?: boolean | FlickerOptions;
   /** Random safe wandering in a consumer-supplied virtual sphere or cube. */
   movement?: false | MovementOptions;
+}
+
+export interface LightSpriteOptions extends LightSpriteGroupOptions, LightSpriteMemberOptions {}
+
+export interface LightSpriteGroup extends Iterable<LightSpriteSnapshot> {
+  readonly size: number;
+  readonly lightingGLSL: string;
+  /** Add an independent light. Dispose its controller to remove just this member. */
+  add(options?: LightSpriteMemberOptions): LightSpriteSnapshot;
+  /** Sample model transforms once and advance all members. */
+  update(deltaSeconds: number): void;
+  /** Draw all markers followed by the active halos. */
+  render(camera: { viewProjection: Mat4 }): void;
+  getModelBounds(): readonly Bounds3[];
+  /** Refresh the shared geometry only if every configured path remains safe. */
+  refreshBounds(): void;
+  /** Release all members, listeners and group-owned GPU resources. */
+  dispose(): void;
 }
 
 export interface LightSprite {
@@ -80,20 +104,6 @@ export interface LightSpriteSnapshot extends LightSprite {
   readonly position: MutableVec3;
   readonly light: PointLightSnapshot;
 }
-
-const vertexSource = `#version 300 es
-layout(location = 0) in vec3 a_position;
-uniform mat4 u_viewProjection;
-uniform vec3 u_position;
-void main() { gl_Position = u_viewProjection * vec4(a_position + u_position, 1.0); }
-`;
-const fragmentSource = `#version 300 es
-precision highp float;
-uniform vec3 u_color;
-uniform float u_brightness;
-out vec4 outColor;
-void main() { outColor = vec4(u_color * u_brightness, 1.0); }
-`;
 
 function positive(value: number, name: string): void {
   if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || value <= 0) throw new RangeError(`${name} must fit a finite float32 and be greater than zero.`);
@@ -137,76 +147,53 @@ function modelGeometry(gl: WebGL2RenderingContext, model: ModelSource): ModelGeo
   return { bounds: triangles.bounds, triangles };
 }
 
-interface Resources {
-  program: WebGLProgram;
-  vao: WebGLVertexArrayObject;
-  buffers: WebGLBuffer[];
-  count: number;
-  indexType?: number;
-  viewProjection: WebGLUniformLocation | null;
-  position: WebGLUniformLocation | null;
-  color: WebGLUniformLocation | null;
-  brightness: WebGLUniformLocation | null;
+class MemberState implements MarkerInstance {
+  position: Vec3;
+  color: Vec3;
+  intensity: number;
+  range: number;
+  glow: ResolvedGlow;
+  flicker: ResolvedFlicker;
+  clock: FlickerClock;
+  movement?: MovementController;
+  fieldVersion = 0;
+  normalization: number;
+
+  constructor(options: LightSpriteMemberOptions, readonly seed: number, defaultGlowRadius: number) {
+    const position = options.position ?? [0, 0, 0];
+    assertPosition(position);
+    this.position = [...position];
+    this.color = colorValue(options.light?.color ?? [1, 1, 1]);
+    this.intensity = options.light?.intensity ?? 6;
+    this.range = options.light?.range ?? 0;
+    nonnegative(this.intensity, 'intensity');
+    nonnegative(this.range, 'range');
+    this.glow = resolveGlow(options.glow, defaultGlowRadius);
+    this.normalization = this.glow.enabled ? glowNormalization(this.glow.falloff) : 0;
+    this.flicker = resolveFlicker(options.flicker, undefined, seed);
+    this.clock = new FlickerClock(this.flicker);
+  }
+
+  get brightness() { return this.clock.brightness; }
 }
 
-function createResources(gl: WebGL2RenderingContext, geometry: Geometry, center: Vec3): Resources {
-  const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null;
-  const previousArray = gl.getParameter(gl.ARRAY_BUFFER_BINDING) as WebGLBuffer | null;
-  const buffers: WebGLBuffer[] = [];
-  let program: WebGLProgram | null = null;
-  let vao: WebGLVertexArrayObject | null = null;
+/** Standalone controllers own a private, single-member group. */
+export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpriteOptions = {}): LightSpriteSnapshot {
+  const group = createGroup(gl, options, true);
   try {
-    program = createProgram(gl, vertexSource, fragmentSource);
-    vao = gl.createVertexArray();
-    if (!vao) throw new Error('Unable to allocate marker vertex array.');
-    gl.bindVertexArray(vao);
-    const vertices = gl.createBuffer();
-    if (!vertices) throw new Error('Unable to allocate marker vertex buffer.');
-    buffers.push(vertices);
-    gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
-    // Keep custom vertices near their enclosing center. Adding a large local
-    // offset to its opposite translation on the GPU can otherwise lose centimetres.
-    const verticesNearCenter = center.some(value => value !== 0)
-      ? Float32Array.from(geometry.positions, (value, index) => value - center[index % 3])
-      : geometry.positions;
-    gl.bufferData(gl.ARRAY_BUFFER, verticesNearCenter, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    if (geometry.indices) {
-      const indices = gl.createBuffer();
-      if (!indices) throw new Error('Unable to allocate marker index buffer.');
-      buffers.push(indices);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geometry.indices, gl.STATIC_DRAW);
-    }
-    return {
-      program, vao, buffers,
-      count: geometry.indices?.length ?? geometry.positions.length / 3,
-      indexType: geometry.indices ? geometry.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT : undefined,
-      viewProjection: gl.getUniformLocation(program, 'u_viewProjection'),
-      position: gl.getUniformLocation(program, 'u_position'),
-      color: gl.getUniformLocation(program, 'u_color'),
-      brightness: gl.getUniformLocation(program, 'u_brightness'),
-    };
+    return group.add(options);
   } catch (error) {
-    if (program) gl.deleteProgram(program);
-    if (vao) gl.deleteVertexArray(vao);
-    for (const buffer of buffers) gl.deleteBuffer(buffer);
+    group.dispose();
     throw error;
-  } finally {
-    gl.bindVertexArray(previousVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, previousArray);
   }
 }
 
-function deleteResources(gl: WebGL2RenderingContext, resources: Resources): void {
-  gl.deleteProgram(resources.program);
-  gl.deleteVertexArray(resources.vao);
-  for (const buffer of resources.buffers) gl.deleteBuffer(buffer);
+/** A growable collection sharing one marker mesh and one set of scene models. */
+export function createLightSpriteGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOptions = {}): LightSpriteGroup {
+  return createGroup(gl, options, false);
 }
 
-/** A static marker and point source; the consumer owns the scene and frame loop. */
-export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpriteOptions = {}): LightSpriteSnapshot {
+function createGroup(gl: WebGL2RenderingContext, options: LightSpriteGroupOptions, standalone: boolean): LightSpriteGroup {
   if (typeof gl.createVertexArray !== 'function') throw new TypeError('Light Sprite requires a WebGL 2 context.');
   if (gl.isContextLost()) throw new Error('Create Light Sprite after the WebGL context is available.');
   const diameter = options.diameter ?? 0.1;
@@ -231,18 +218,6 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
   const markerEnclosure = boundsSphere(localBounds);
   const radius = Math.max(markerEnclosure.radius, 0.000001);
   const defaultGlowRadius = Math.min(3.4028234663852886e38, Math.max(1e-6, 2.5 * Math.max(...localBounds.max.map((value, axis) => value - localBounds.min[axis]))));
-  let glow = resolveGlow(options.glow, defaultGlowRadius);
-  let flicker = resolveFlicker(options.flicker);
-  const clock = new FlickerClock(flicker);
-  let glowRenderer: GlowRenderer | null = null;
-  let position: Vec3 = options.position ?? [0, 0, 0];
-  assertPosition(position);
-  position = [...position];
-  let color = colorValue(options.light?.color ?? [1, 1, 1]);
-  let intensity = options.light?.intensity ?? 6;
-  let range = options.light?.range ?? 0;
-  nonnegative(intensity, 'intensity');
-  nonnegative(range, 'range');
   const models = [...(options.models ?? [])];
   let geometrySnapshots = models.map(model => modelGeometry(gl, model));
   const movementEnclosure = marker === 'sphere'
@@ -286,18 +261,28 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
     if (next !== obstacleSnapshot) next.combined = next.meshes.filter((mesh): mesh is TriangleMesh => mesh !== undefined);
     return next;
   };
-  let movement: MovementController | null = null;
-  if (options.movement) {
-    const next = sampleObstacles();
-    movement = createMovement(options.movement, movementEnclosure, position, next.combined);
+  // Every planner borrows the same array, including paused members. Replacing
+  // its contents releases old trees without retaining one per paused sprite.
+  const field: TriangleMesh[] = [];
+  let fieldVersion = 0;
+  function installField(next: ObstacleSnapshot) {
+    if (next === obstacleSnapshot) return;
     obstacleSnapshot = next;
+    field.length = 0;
+    for (const mesh of next.combined) field.push(mesh);
+    fieldVersion++;
   }
+
+  const members = new Map<LightSpriteSnapshot, MemberState>();
+  // Standalone methods can be passed directly to a host as callbacks, as in 2.0.
+  let standaloneState: MemberState | undefined;
+  let nextSeed = 1;
   const shadowOptions = typeof options.shadows === 'object' ? { ...options.shadows } : {};
   const shadowTexelSize = 1 / (shadowOptions.resolution ?? 512);
   const shadowMap = options.shadows ? createShadowMap(gl, models, shadowOptions, radius) : null;
-  let resources: Resources | null;
+  let resources: ReturnType<typeof createMarkerRenderer> | null;
   try {
-    resources = createResources(gl, geometry, markerEnclosure.center);
+    resources = createMarkerRenderer(gl, geometry, markerEnclosure.center);
   } catch (error) {
     shadowMap?.dispose();
     throw error;
@@ -312,14 +297,12 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
   const onLost = (event: Event) => {
     event.preventDefault();
     resources = null;
-    glowRenderer?.dispose();
-    glowRenderer = null;
     uniformCache = new WeakMap();
     shadowMap?.contextLost();
   };
   const onRestored = () => {
     try {
-      resources = createResources(gl, geometry, markerEnclosure.center);
+      resources = createMarkerRenderer(gl, geometry, markerEnclosure.center);
       shadowMap?.restore();
       restorationError = undefined;
     } catch (error) {
@@ -329,129 +312,192 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
   gl.canvas.addEventListener('webglcontextlost', onLost);
   gl.canvas.addEventListener('webglcontextrestored', onRestored);
 
-  return {
-    get position(): MutableVec3 { assertLive(); return [...position]; },
-    get light(): PointLightSnapshot { assertLive(); return { position: [...position], color: [...color], intensity: intensity * clock.brightness, range }; },
-    get brightness() { assertLive(); return clock.brightness; },
-    get isFlickering() { assertLive(); return clock.active; },
-    get glow() { assertLive(); return { ...glow }; },
-    get flicker() { assertLive(); return { ...flicker }; },
-    get isMoving() { assertLive(); return movement?.active ?? false; },
-    get movement() { assertLive(); return movement?.options ?? null; },
+  const lightingGLSL = createLightingGLSL(shadowMap !== null);
+
+  function state(member: LightSpriteSnapshot): MemberState {
+    assertLive();
+    const value = standaloneState ?? members.get(member);
+    if (!value) throw new Error('Light Sprite has been disposed.');
+    return value;
+  }
+
+  function add(input: LightSpriteMemberOptions = {}) {
+    assertLive();
+    const value = new MemberState(input, nextSeed, defaultGlowRadius);
+    if (input.movement) {
+      installField(sampleObstacles());
+      value.fieldVersion = fieldVersion;
+      value.movement = createMovement({ ...input.movement, seed: input.movement.seed ?? nextSeed },
+        movementEnclosure, value.position, field);
+    }
+    const member = new Member();
+    members.set(member, value);
+    if (standalone) standaloneState = value;
+    nextSeed = (nextSeed + 1) >>> 0;
+    return member;
+  }
+
+  function update(deltaSeconds: number, only?: MemberState) {
+    assertLive();
+    if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) throw new RangeError('deltaSeconds must be finite and nonnegative.');
+    if (gl.isContextLost() || deltaSeconds === 0) return;
+    let sampled = false;
+    // Validate before advancing anyone. A moved obstacle may only block the last member.
+    const selected = only && [only];
+    for (const value of selected ?? members.values()) {
+      if (value.clock.active && !Number.isFinite(deltaSeconds * value.flicker.speed)) throw new RangeError('deltaSeconds times flicker.speed must be finite.');
+      if (!value.movement?.active) continue;
+      if (!sampled) {
+        installField(sampleObstacles());
+        sampled = true;
+      }
+      if (value.fieldVersion !== fieldVersion) {
+        value.movement.setObstacles(field, false);
+        value.fieldVersion = fieldVersion;
+      }
+    }
+    for (const value of selected ?? members.values()) {
+      if (value.movement?.active) {
+        value.movement.update(deltaSeconds);
+        value.position = value.movement.position;
+      }
+      value.clock.update(deltaSeconds);
+    }
+  }
+
+  function render({ viewProjection }: { viewProjection: Mat4 }, only?: MemberState) {
+    assertLive();
+    assertMatrix(viewProjection, 'viewProjection');
+    if (Array.from(viewProjection).some(value => !Number.isFinite(Math.fround(value)))) {
+      throw new RangeError('viewProjection must fit finite float32 values.');
+    }
+    if (gl.isContextLost() || !resources || !members.size) return;
+    resources.render(viewProjection, only ? [only] : members.values(), only ? 1 : members.size);
+  }
+
+  function getModelBounds() {
+    assertLive();
+    return geometrySnapshots.map(({ bounds }, index) => {
+      const matrix = models[index].worldMatrix;
+      return transformBounds(bounds, typeof matrix === 'function' ? matrix() : matrix ?? defaultMatrix);
+    });
+  }
+
+  function refreshBounds() {
+    assertLive();
+    const next = models.map(model => modelGeometry(gl, model));
+    let candidate: ObstacleSnapshot | undefined;
+    for (const { movement } of members.values()) {
+      if (!movement) continue;
+      candidate ??= sampleObstacles(next, true);
+      movement.setObstacles(candidate.combined, false);
+    }
+    shadowMap?.refresh();
+    geometrySnapshots = next;
+    // With no movers, invalidate the old field for future additions.
+    installField(candidate ?? { meshes: [], matrices: [], flags: [], combined: [] });
+    for (const value of members.values()) {
+      if (!value.movement) continue;
+      value.fieldVersion = fieldVersion;
+    }
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    members.clear();
+    standaloneState = undefined;
+    models.length = 0;
+    geometrySnapshots = [];
+    installField({ meshes: [], matrices: [], flags: [], combined: [] });
+    gl.canvas.removeEventListener('webglcontextlost', onLost);
+    gl.canvas.removeEventListener('webglcontextrestored', onRestored);
+    resources?.dispose();
+    shadowMap?.dispose();
+    resources = null;
+    uniformCache = new WeakMap();
+  }
+
+  class Member implements LightSpriteSnapshot {
+    get position(): MutableVec3 { return [...state(this).position]; }
+    get light(): PointLightSnapshot {
+      const { position, color, intensity, brightness, range } = state(this);
+      return { position: [...position], color: [...color], intensity: intensity * brightness, range };
+    }
+    get brightness(): number { return state(this).brightness; }
+    get isFlickering(): boolean { return state(this).clock.active; }
+    get glow(): ResolvedGlow { return { ...state(this).glow }; }
+    get flicker(): ResolvedFlicker { return { ...state(this).flicker }; }
+    get isMoving(): boolean { return state(this).movement?.active ?? false; }
+    get movement(): Readonly<ResolvedMovement> | null { return state(this).movement?.options ?? null; }
     get movementSphere(): MovementSphere {
-      assertLive();
+      const { position } = state(this);
       return { center: [position[0] + movementEnclosure.center[0], position[1] + movementEnclosure.center[1], position[2] + movementEnclosure.center[2]], radius: movementEnclosure.radius, clearance: movementEnclosure.radius * 0.2 };
-    },
-    lightingGLSL: createLightingGLSL(shadowMap !== null),
-    setPosition(value) {
-      assertLive();
-      assertPosition(value);
-      if (movement) {
-        const next = sampleObstacles();
-        const candidate = createMovement(movement.options, movementEnclosure, value, next.combined);
-        if (!movement.active) candidate.setOptions(false);
-        movement = candidate;
-        obstacleSnapshot = next;
+    }
+    get lightingGLSL() { return lightingGLSL; }
+
+    setPosition(position: Vec3) {
+      const value = state(this);
+      assertPosition(position);
+      if (value.movement) {
+        installField(sampleObstacles());
+        const candidate = createMovement(value.movement.options, movementEnclosure, position, field);
+        if (!value.movement.active) candidate.setOptions(false);
+        value.movement = candidate;
+        value.fieldVersion = fieldVersion;
       }
-      position = [...value];
-    },
-    setLight(value) {
-      assertLive();
-      const nextColor = value.color === undefined ? color : colorValue(value.color);
-      const nextIntensity = value.intensity ?? intensity;
-      const nextRange = value.range ?? range;
-      nonnegative(nextIntensity, 'intensity');
-      nonnegative(nextRange, 'range');
-      color = nextColor;
-      intensity = nextIntensity;
-      range = nextRange;
-    },
-    setGlow(value) {
-      assertLive();
-      glow = resolveGlow(value, defaultGlowRadius, glow);
-    },
-    setFlicker(value) {
-      assertLive();
-      const next = resolveFlicker(value, flicker);
-      clock.set(next);
-      flicker = next;
-    },
-    setMovement(value) {
-      assertLive();
-      if (value === false) { movement?.setOptions(false); return; }
-      if (value === true && !movement) throw new Error('Configure movement bounds before enabling movement.');
-      const next = sampleObstacles();
-      if (movement && value === true) {
-        if (next !== obstacleSnapshot) movement.setObstacles(next.combined);
-        movement.setOptions(true); obstacleSnapshot = next; return;
+      value.position = [...position];
+    }
+
+    setLight(input: PointLightOptions) {
+      const value = state(this);
+      const color = input.color === undefined ? value.color : colorValue(input.color);
+      const intensity = input.intensity ?? value.intensity;
+      const range = input.range ?? value.range;
+      nonnegative(intensity, 'intensity');
+      nonnegative(range, 'range');
+      value.color = color;
+      value.intensity = intensity;
+      value.range = range;
+    }
+
+    setGlow(input: boolean | GlowOptions) {
+      const value = state(this);
+      value.glow = resolveGlow(input, defaultGlowRadius, value.glow);
+      if (value.glow.enabled) value.normalization = glowNormalization(value.glow.falloff);
+    }
+
+    setFlicker(input: boolean | FlickerOptions) {
+      const value = state(this);
+      const next = resolveFlicker(input, value.flicker);
+      value.clock.set(next);
+      value.flicker = next;
+    }
+
+    setMovement(input: boolean | Partial<MovementOptions>) {
+      const value = state(this);
+      const { movement } = value;
+      if (input === false) { movement?.setOptions(false); return; }
+      installField(sampleObstacles());
+      if (input === true) {
+        if (!movement) throw new Error('Configure movement bounds before enabling movement.');
+        if (value.fieldVersion !== fieldVersion) movement.setObstacles(field, false);
+        movement.setOptions(true);
+      } else if (movement && value.fieldVersion === fieldVersion) {
+        movement.setOptions(input);
+      } else {
+        const previous = movement?.options;
+        const config = { ...previous, ...input, seed: input.seed ?? previous?.seed ?? value.seed };
+        value.movement = createMovement(config as MovementOptions, movementEnclosure, value.position, field);
       }
-      if (movement && next === obstacleSnapshot) { movement.setOptions(value); return; }
-      const configuration = value === true ? movement!.options : { ...movement?.options, ...value };
-      const candidate = createMovement(configuration as MovementOptions, movementEnclosure, position, next.combined);
-      movement = candidate;
-      obstacleSnapshot = next;
-    },
-    update(deltaSeconds) {
-      assertLive();
-      if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) throw new RangeError('deltaSeconds must be finite and nonnegative.');
-      if (gl.isContextLost()) return;
-      if (clock.active && !Number.isFinite(deltaSeconds * flicker.speed)) throw new RangeError('deltaSeconds times flicker.speed must be finite.');
-      if (movement?.active && deltaSeconds > 0) {
-        const next = sampleObstacles();
-        if (next !== obstacleSnapshot) { movement.setObstacles(next.combined); obstacleSnapshot = next; }
-        movement.update(deltaSeconds);
-        position = movement.position;
-      }
-      clock.update(deltaSeconds);
-    },
-    render({ viewProjection }) {
-      assertLive();
-      assertMatrix(viewProjection, 'viewProjection');
-      if (Array.from(viewProjection).some((value) => !Number.isFinite(Math.fround(value)))) {
-        throw new RangeError('viewProjection must fit finite float32 values.');
-      }
-      if (gl.isContextLost() || !resources) return;
-      const current = resources;
-      const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
-      const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null;
-      const previousDepthFunc = gl.getParameter(gl.DEPTH_FUNC) as number;
-      const previousDepthMask = gl.getParameter(gl.DEPTH_WRITEMASK) as boolean;
-      const previousColorMask = gl.getParameter(gl.COLOR_WRITEMASK) as boolean[];
-      const capabilities = [gl.DEPTH_TEST, gl.BLEND, gl.CULL_FACE, gl.POLYGON_OFFSET_FILL, gl.RASTERIZER_DISCARD];
-      const previousCapabilities = capabilities.map((capability) => gl.isEnabled(capability));
-      try {
-        gl.useProgram(current.program);
-        gl.bindVertexArray(current.vao);
-        gl.enable(gl.DEPTH_TEST);
-        gl.disable(gl.BLEND);
-        gl.disable(gl.CULL_FACE);
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.disable(gl.RASTERIZER_DISCARD);
-        gl.depthFunc(gl.LEQUAL);
-        gl.depthMask(true);
-        gl.colorMask(true, true, true, true);
-        gl.uniformMatrix4fv(current.viewProjection, false, new Float32Array(Array.from(viewProjection)));
-        gl.uniform3fv(current.position, [position[0] + markerEnclosure.center[0], position[1] + markerEnclosure.center[1], position[2] + markerEnclosure.center[2]]);
-        // A visible luminous surface is independent of whether intensity is zero.
-        gl.uniform3fv(current.color, color);
-        gl.uniform1f(current.brightness, clock.brightness);
-        if (current.indexType !== undefined) gl.drawElements(gl.TRIANGLES, current.count, current.indexType, 0);
-        else gl.drawArrays(gl.TRIANGLES, 0, current.count);
-      } finally {
-        gl.useProgram(previousProgram);
-        gl.bindVertexArray(previousVao);
-        gl.depthFunc(previousDepthFunc);
-        gl.depthMask(previousDepthMask);
-        gl.colorMask(...previousColorMask as [boolean, boolean, boolean, boolean]);
-        capabilities.forEach((capability, index) => previousCapabilities[index] ? gl.enable(capability) : gl.disable(capability));
-      }
-      if (glow.enabled && glow.intensity > 0 && clock.brightness > 0) {
-        glowRenderer ??= createGlowRenderer(gl);
-        glowRenderer.render({ viewProjection, position, color, brightness: clock.brightness, options: glow });
-      }
-    },
-    bindLighting(program, lighting = {}) {
-      assertLive();
+      value.fieldVersion = fieldVersion;
+    }
+
+    update(deltaSeconds: number) { update(deltaSeconds, state(this)); }
+    render(camera: { viewProjection: Mat4 }) { render(camera, state(this)); }
+
+    bindLighting(program: WebGLProgram, lighting: LightingOptions = {}) {
+      const { position, color, intensity, range, clock } = state(this);
       const ambientValue = lighting.ambient ?? 0.03;
       const ambient: Vec3 = typeof ambientValue === 'number' ? [ambientValue, ambientValue, ambientValue] : ambientValue;
       assertVec3(ambient, 'ambient');
@@ -505,39 +551,22 @@ export function createLightSprite(gl: WebGL2RenderingContext, options: LightSpri
       } finally {
         gl.useProgram(previous);
       }
-    },
-    getModelBounds() {
-      assertLive();
-      return geometrySnapshots.map(({ bounds }, index) => {
-        const sourceMatrix = models[index].worldMatrix;
-        const matrix = typeof sourceMatrix === 'function' ? sourceMatrix() : sourceMatrix ?? identityMatrix();
-        return transformBounds(bounds, matrix);
-      });
-    },
-    getMarkerBounds() {
-      assertLive();
-      return transformBounds(localBounds, translationMatrix(position));
-    },
-    refreshBounds() {
-      assertLive();
-      const next = models.map(model => modelGeometry(gl, model));
-      const obstacleCandidate = movement ? sampleObstacles(next, true) : null;
-      if (movement && obstacleCandidate) movement.setObstacles(obstacleCandidate.combined, false);
-      shadowMap?.refresh();
-      geometrySnapshots = next;
-      if (movement && obstacleCandidate) { movement.setObstacles(obstacleCandidate.combined); obstacleSnapshot = obstacleCandidate; }
-    },
+    }
+
+    getModelBounds() { state(this); return getModelBounds(); }
+    getMarkerBounds() { return transformBounds(localBounds, translationMatrix(state(this).position)); }
+    refreshBounds() { state(this); refreshBounds(); }
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      gl.canvas.removeEventListener('webglcontextlost', onLost);
-      gl.canvas.removeEventListener('webglcontextrestored', onRestored);
-      if (resources) deleteResources(gl, resources);
-      glowRenderer?.dispose();
-      glowRenderer = null;
-      shadowMap?.dispose();
-      resources = null;
-      uniformCache = new WeakMap();
-    },
+      members.delete(this);
+      if (standalone) dispose();
+    }
+  }
+
+  return {
+    get size() { return members.size; },
+    [Symbol.iterator]() { return members.keys(); },
+    lightingGLSL, add, getModelBounds, refreshBounds, dispose,
+    update: delta => update(delta),
+    render: camera => render(camera),
   };
 }

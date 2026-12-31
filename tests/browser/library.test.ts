@@ -66,6 +66,23 @@ test('Light updates validate atomically and expose detached state', async ({ gpu
   });
 });
 
+test('Standalone controller methods remain usable as callbacks', async ({ gpuPage }) => {
+  await gpuPage.evaluate(async () => {
+    const url = '/support/gpu.js';
+    const { createGpu, equal, throws, lib } = await import(url) as typeof import('../support/browser/gpu');
+    const gpu = createGpu();
+    try {
+      const { setLight, update, render, dispose } = gpu.sprite();
+      setLight({ color: [0, 1, 0] });
+      update(1 / 60);
+      render({ viewProjection: lib.identityMatrix() });
+      equal(gpu.pixel(), [0, 255, 0, 255], 'Detached methods operate on the original sprite');
+      dispose();
+      throws(() => update(1 / 60), 'Detached callbacks respect disposal');
+    } finally { gpu.dispose(); }
+  });
+});
+
 test('Point lighting responds to intensity and range while preserving the host program', async ({ gpuPage }) => {
   await gpuPage.evaluate(async () => {
     const url = '/support/library.js';

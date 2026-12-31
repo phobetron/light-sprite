@@ -1,5 +1,9 @@
 import {
   createLightSprite,
+  createLightSpriteGroup,
+  type LightSpriteGroup,
+  type LightSpriteGroupOptions,
+  type LightSpriteMemberOptions,
   createLightSpriteMaterial,
   type LightSprite,
   type LightSpriteMaterial,
@@ -58,6 +62,16 @@ sprite.setPosition(readonlyVector);
 sprite.setLight(structuralLight);
 const lightingOptions: LightingOptions = { cameraPosition: readonlyVector, ambient: readonlyVector };
 sprite.bindLighting(program, lightingOptions);
+
+const shared: LightSpriteGroupOptions = { marker: 'cube', models: [] };
+const member: LightSpriteMemberOptions = { position: readonlyVector, light: lightOptions };
+const group: LightSpriteGroup = createLightSpriteGroup(gl, shared);
+const added: LightSpriteSnapshot = group.add(member);
+for (const source of group) gl.uniform3fv(null, source.light.color);
+// @ts-expect-error Models belong to the group.
+group.add({ models: [] });
+added.dispose();
+group.dispose();
 
 // Existing structural controllers need not supply mutable snapshot arrays.
 declare const controllerMethods: Omit<LightSprite, 'position' | 'light'>;

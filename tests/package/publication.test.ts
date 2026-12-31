@@ -19,7 +19,7 @@ describe('published package', () => {
       import assert from 'node:assert/strict';
       const api = await import('light-sprite');
       for (const name of [
-        'createLightSprite', 'createLightSpriteMaterial', 'createProgram', 'computeBufferBounds',
+        'createLightSprite', 'createLightSpriteGroup', 'createLightSpriteMaterial', 'createProgram', 'computeBufferBounds',
         'createSphereGeometry', 'createBoxGeometry', 'computeBounds', 'transformBounds',
         'unionBounds', 'boundsSphere', 'identityMatrix', 'translationMatrix',
         'multiplyMatrices', 'perspectiveMatrix', 'lookAtMatrix',

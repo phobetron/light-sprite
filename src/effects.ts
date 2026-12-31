@@ -13,7 +13,7 @@ export interface FlickerOptions {
   depth?: number;
   /** Smooth random keyframes per second. Default: 2. */
   speed?: number;
-  /** Unsigned 32-bit seed for repeatable flicker. Default: 1. */
+  /** Unsigned 32-bit seed for repeatable flicker. Defaults to 1 or group insertion order. */
   seed?: number;
 }
 export interface ResolvedGlow {
@@ -58,9 +58,9 @@ export function resolveGlow(input: boolean | GlowOptions | undefined, defaultRad
 }
 
 /** Undefined disables; objects enable and merge; booleans preserve numeric settings. */
-export function resolveFlicker(input: boolean | FlickerOptions | undefined, previous?: ResolvedFlicker): ResolvedFlicker {
+export function resolveFlicker(input: boolean | FlickerOptions | undefined, previous?: ResolvedFlicker, seed = 1): ResolvedFlicker {
   optionObject(input, 'flicker');
-  const base = previous ?? { enabled: false, depth: 0.35, speed: 2, seed: 1 };
+  const base = previous ?? { enabled: false, depth: 0.35, speed: 2, seed };
   const options = typeof input === 'object' ? input : undefined;
   const result = {
     enabled: input !== undefined && input !== false,

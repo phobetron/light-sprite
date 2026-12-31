@@ -12,6 +12,13 @@ export const AMBIENT = 0.03;
 export const LIGHT_INTENSITY = 6 * Math.PI;
 export const CYLINDER_COLORS: readonly Vec3[] = [[0.48, 0.48, 0.48], [0.95, 0.018, 0.025]];
 
+/** Spread new starts across the front of the cylinders, clear of their surfaces. */
+export function markerStart(index: number): Vec3 {
+  if (index === 0) return MARKER_POSITION;
+  const angle = index * Math.PI * (3 - Math.sqrt(5));
+  return [1.65 * Math.cos(angle), 2 + 1.45 * Math.sin(angle), 1.1 + (index * Math.SQRT2) % 1];
+}
+
 export function createCylinderGeometry(segments = 96): Geometry & { normals: Float32Array; indices: Uint16Array } {
   const positions: number[] = [];
   const normals: number[] = [];

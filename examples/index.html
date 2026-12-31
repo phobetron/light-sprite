@@ -11,12 +11,20 @@
       <header>
         <p class="eyebrow">Light Sprite</p>
         <h1>A point of light.</h1>
-        <p class="intro">A small white marker illuminates a rough gray cylinder and a glossy red cylinder. Explore the highlights and compare the scene with its light switched off.</p>
+        <p class="intro">Add or remove sprites to see how their light and shadows overlap on rough gray and glossy red cylinders. The controls below apply to all sprites.</p>
       </header>
       <section class="scene" aria-label="Interactive lighting scene">
-        <canvas id="scene" width="1000" height="650" tabindex="0" aria-label="Orbit view of two cylinders and a white light marker" aria-describedby="instructions">
-          Your browser needs canvas and WebGL2 support to display this scene.
-        </canvas>
+        <div class="viewport">
+          <canvas id="scene" width="1000" height="650" tabindex="0" aria-label="Orbit view of two cylinders and light sprites" aria-describedby="instructions">
+            Your browser needs canvas and WebGL2 support to display this scene.
+          </canvas>
+          <div class="sprite-controls" role="group" aria-label="Sprite count">
+            <button id="remove-sprite" type="button" aria-label="Remove sprite" title="Remove last sprite" disabled>−</button>
+            <output id="sprite-count" aria-live="polite" aria-atomic="true">1 sprite</output>
+            <button id="add-sprite" type="button" aria-label="Add sprite" title="Add sprite" disabled>+</button>
+          </div>
+          <output id="fps" aria-live="off" title="Average frames per second while movement or flicker is active">— FPS</output>
+        </div>
         <div class="toolbar">
           <label class="light-toggle"><input id="marker-light" type="checkbox" checked /> Marker light</label>
           <label class="light-toggle"><input id="shadows" type="checkbox" checked /> Shadows</label>

@@ -16,6 +16,28 @@ h1 { margin: .45rem 0 .9rem; font-size: clamp(2rem, 5vw, 3.6rem); letter-spacing
 canvas { display: block; width: 100%; height: clamp(320px, 57vw, 650px); background: #111722; touch-action: none; cursor: grab; }
 canvas:active { cursor: grabbing; }
 canvas:focus-visible { outline: 3px solid #b4caff; outline-offset: -4px; }
+.viewport { position: relative; }
+.sprite-controls {
+  position: absolute;
+  top: .875rem;
+  left: .875rem;
+  display: flex;
+  align-items: center;
+  background: #161c27f2;
+  border: 1px solid #46526b;
+  border-radius: .65rem;
+}
+.sprite-controls output { min-width: 5.25rem; text-align: center; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.sprite-controls button { width: 44px; height: 44px; padding: 0; border: 0; font-size: 1.4rem; line-height: 1; background: transparent; }
+#fps {
+  position: absolute;
+  top: .875rem;
+  right: .875rem;
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 46px;
+  text-shadow: 0 1px 3px #000;
+}
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; border-top: 1px solid #30394a; }
 .light-toggle { display: flex; align-items: center; gap: .65rem; cursor: pointer; font-size: .9rem; }
 input { accent-color: #aec7ff; }
@@ -27,7 +49,8 @@ input[type="range"] { width: 100%; grid-column: 1 / -1; }
 .effect-control { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .5rem; }
 .effect-control output { color: #eef1f7; font-variant-numeric: tabular-nums; }
 button { font: inherit; font-size: .85rem; color: #e6edfb; background: #252e40; border: 1px solid #46526b; border-radius: .5rem; padding: .55rem .85rem; cursor: pointer; }
-button:hover { background: #34405a; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:enabled:hover { background: #34405a; }
 button:focus-visible, input:focus-visible { outline: 2px solid #b4caff; outline-offset: 4px; }
 .caption { display: flex; justify-content: space-between; gap: .5rem 2rem; flex-wrap: wrap; color: #a6b1c5; font-size: .78rem; line-height: 1.6; }
 .caption p { margin: 1rem 0 0; }

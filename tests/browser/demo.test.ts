@@ -63,6 +63,7 @@ test('Touch dragging orbits the scene', async ({ demoPage: page }) => {
 });
 
 test('Demo rendering recovers after context loss', async ({ demoPage: page }) => {
+  await page.getByRole('button', { name: 'Add sprite' }).click();
   const lit = await readScene(page);
   await page.evaluate(async () => {
     const target = document.querySelector<HTMLCanvasElement>('#scene');
@@ -84,7 +85,8 @@ test('Demo rendering recovers after context loss', async ({ demoPage: page }) =>
     await restored;
   });
   await page.waitForFunction(() => document.querySelector('#status')?.textContent === '');
-  assert.equal((await readScene(page)).checksum, lit.checksum, 'Host and marker recover after context loss');
+  assert.equal(await page.locator('#sprite-count').textContent(), '2 sprites');
+  assert.equal((await readScene(page)).checksum, lit.checksum, 'Host, sprites and combined lighting recover after context loss');
 });
 
 test('Movement, glow, and flicker controls update rendering and schedule frames', async ({ demoPage: page }) => {
@@ -132,3 +134,99 @@ test('The scene redraws at a narrow viewport', async ({ demoPage: page }) => {
   assert.ok(narrow.width > 0 && narrow.width < lit.width && narrow.white > 0, 'Responsive canvas redraws at a narrow viewport');
 });
 
+test('Adding and removing sprites changes the lit scene and supports an empty group', async ({ demoPage: page }) => {
+  const add = page.getByRole('button', { name: 'Add sprite' });
+  const remove = page.getByRole('button', { name: 'Remove sprite' });
+  const count = page.locator('#sprite-count');
+  const lighting = page.getByLabel('Marker light', { exact: true });
+  const shadows = page.getByLabel('Shadows', { exact: true });
+  const one = await readScene(page);
+  assert.equal(await count.textContent(), '1 sprite');
+  await add.click();
+  const two = await readScene(page);
+  assert.equal(await count.textContent(), '2 sprites');
+  assert.ok(two.white > one.white && two.luminance > one.luminance * 1.1, 'Another marker and its light appear');
+  await add.press('Enter');
+  const three = await readScene(page);
+  assert.equal(await count.textContent(), '3 sprites');
+  assert.ok(three.white > two.white && three.luminance > two.luminance * 1.1, 'Further lights accumulate on the surfaces');
+  assert.equal(three.error, 0);
+  await shadows.uncheck();
+  assert.ok((await readScene(page)).luminance > three.luminance, 'Shadows affect the combined lighting');
+  await shadows.check();
+  await lighting.uncheck();
+  const dark = await readScene(page);
+  assert.ok(dark.white > one.white && dark.luminance < one.luminance, 'All direct light can be disabled independently of markers');
+  await lighting.check();
+  await remove.click();
+  assert.equal((await readScene(page)).checksum, two.checksum, 'Removing the last light restores the previous pair');
+  await remove.click();
+  assert.equal((await readScene(page)).checksum, one.checksum, 'The first light is preserved');
+  await remove.click();
+  assert.equal(await count.textContent(), '0 sprites');
+  assert.ok(await remove.isDisabled());
+  assert.ok(await page.getByRole('button', { name: 'Reset markers' }).isDisabled());
+  assert.ok(await add.evaluate(button => button === document.activeElement));
+  const empty = await readScene(page);
+  assert.equal(empty.error, 0);
+  assert.equal(empty.white, 0);
+  assert.ok(empty.luminance > 0 && empty.luminance < dark.luminance, 'The ambient scene remains visible');
+  await add.press('Space');
+  assert.equal((await readScene(page)).checksum, one.checksum, 'Repopulating a paused group restores the initial scene');
+});
+
+test('Multiple sprites inherit controls, resize and reset to distinct positions', async ({ demoPage: page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const add = page.getByRole('button', { name: 'Add sprite' });
+  const glow = page.getByLabel('Glow', { exact: true });
+  const movement = page.getByLabel('Movement', { exact: true });
+  await glow.uncheck();
+  await add.click();
+  await add.click();
+  const paused = await readScene(page);
+  assert.equal(paused.error, 0);
+  await glow.check();
+  assert.ok((await readScene(page)).luminance > paused.luminance);
+  await glow.uncheck();
+  assert.equal((await readScene(page)).checksum, paused.checksum, 'New sprites inherited the disabled glow setting');
+  await movement.check();
+  await page.waitForTimeout(300);
+  await movement.uncheck();
+  assert.notEqual((await readScene(page)).checksum, paused.checksum);
+  await page.getByRole('button', { name: 'Reset markers' }).click();
+  assert.equal((await readScene(page)).checksum, paused.checksum, 'All paused sprites return to their own starts');
+  await page.setViewportSize({ width: 800, height: 800 });
+  const resized = await readScene(page);
+  assert.ok(resized.width > paused.width && resized.white > 0 && resized.error === 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal((await readScene(page)).checksum, paused.checksum, 'Resizing preserves combined lighting');
+});
+
+test('FPS measures animated draws and starts fresh after sprite and effect changes', async ({ demoPage: page }) => {
+  const fps = page.locator('#fps');
+  const movement = page.getByLabel('Movement', { exact: true });
+  const flicker = page.getByLabel('Flicker', { exact: true });
+  const add = page.getByRole('button', { name: 'Add sprite' });
+  assert.equal(await fps.textContent(), '— FPS', 'An idle scene has no running frame rate');
+
+  // Advance one animation frame per jump, independently of the test machine’s refresh rate.
+  await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T12:00:01Z'));
+  const frames = async (count: number, interval: number) => {
+    for (let i = 0; i < count; i++) await page.clock.fastForward(interval);
+  };
+  await movement.check();
+  await frames(5, 250);
+  assert.equal(await fps.textContent(), '4.0 FPS');
+  await add.click();
+  assert.equal(await fps.textContent(), '— FPS');
+  await frames(3, 500);
+  assert.equal(await fps.textContent(), '2.0 FPS', 'Only intervals since the addition count');
+  await movement.uncheck();
+  assert.equal(await fps.textContent(), '— FPS');
+  await flicker.check();
+  await frames(5, 250);
+  assert.equal(await fps.textContent(), '4.0 FPS', 'Flicker alone schedules frames');
+  await page.getByLabel('Shadows', { exact: true }).uncheck();
+  assert.equal(await fps.textContent(), '— FPS');
+});

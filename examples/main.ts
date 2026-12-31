@@ -1,16 +1,22 @@
 import {
-  createLightSprite, createLightSpriteMaterial, createProgram, identityMatrix,
+  createLightSpriteGroup, createLightSpriteMaterial, createProgram, identityMatrix,
   lookAtMatrix, multiplyMatrices, perspectiveMatrix, translationMatrix,
 } from '../src/index';
-import type { Geometry, Mat4, Vec3, LightSpriteMaterial } from '../src/index';
+import type { Geometry, Mat4, LightSpriteGroup, LightSpriteSnapshot, LightSpriteMaterial } from '../src/index';
+import { createLightBuffer } from './lightBuffer';
 import { CAMERA_TARGET, OrbitCamera } from './orbitCamera';
 import {
   AMBIENT, LIGHT_INTENSITY, createCylinderGeometry, createFloorGeometry, CYLINDER_CENTERS,
-  CYLINDER_COLORS, MARKER_DIAMETER, MARKER_POSITION, MOVEMENT_BOUNDS,
+  CYLINDER_COLORS, MARKER_DIAMETER, markerStart, MOVEMENT_BOUNDS,
 } from './scene';
 import './styles.css';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene')!;
+const addButton = document.querySelector<HTMLButtonElement>('#add-sprite')!;
+const removeButton = document.querySelector<HTMLButtonElement>('#remove-sprite')!;
+const countOutput = document.querySelector<HTMLOutputElement>('#sprite-count')!;
+const fps = document.querySelector<HTMLOutputElement>('#fps')!;
+let spriteCount = 1;
 const lightToggle = document.querySelector<HTMLInputElement>('#marker-light')!;
 const shadowToggle = document.querySelector<HTMLInputElement>('#shadows')!;
 const glowToggle = document.querySelector<HTMLInputElement>('#glow')!;
@@ -52,11 +58,20 @@ in vec3 worldNormal;
 uniform vec3 baseColor;
 uniform float roughness;
 uniform vec3 specularReflectance;
+uniform bool ambientOnly;
+uniform bool accumulate;
+uniform bool combine;
+uniform highp sampler2D extraLights;
 out vec4 fragmentColor;
 ${lightingGLSL}
 void main() {
   LightSpriteMaterial material = lightSpriteMaterial(baseColor, roughness, specularReflectance);
-  vec3 lit = lightSpriteShade(material, worldPosition, normalize(worldNormal));
+  vec3 lit = ambientOnly ? baseColor * ${AMBIENT} : lightSpriteShade(material, worldPosition, normalize(worldNormal));
+  if (accumulate) {
+    fragmentColor = vec4(lit, 1.0);
+    return;
+  }
+  if (combine) lit += texelFetch(extraLights, ivec2(gl_FragCoord.xy), 0).rgb;
   fragmentColor = vec4(lightSpriteLinearToSRGB(lightSpriteToneMap(lit)), 1.0);
 }`;
 
@@ -65,7 +80,8 @@ interface Renderer {
   draw(viewProjection: Mat4, deltaSeconds: number): void;
   configureEffects(): void;
   configureMovement(): void;
-  resetMarker(): void;
+  setCount(count: number): void;
+  resetMarkers(): void;
   readonly animated: boolean;
   dispose(): void;
 }
@@ -83,19 +99,27 @@ function syncEffectLabels(): void {
   movementInputs.forEach(input => { input.disabled = !movementToggle.checked; });
 }
 
+function syncCount(): void {
+  countOutput.value = spriteCount === 1 ? '1 sprite' : `${spriteCount} sprites`;
+  resetMarkerButton.textContent = spriteCount === 1 ? 'Reset marker' : 'Reset markers';
+  removeButton.disabled = resetMarkerButton.disabled = spriteCount === 0;
+}
+
 function disableControls(disabled: boolean): void {
-  for (const control of [lightToggle, shadowToggle, glowToggle, flickerToggle, movementToggle, resetButton, resetMarkerButton]) control.disabled = disabled;
+  for (const control of [addButton, removeButton, lightToggle, shadowToggle, glowToggle, flickerToggle, movementToggle, resetButton, resetMarkerButton]) control.disabled = disabled;
   if (disabled) [...effectInputs, ...movementInputs].forEach(input => { input.disabled = true; });
-  else syncEffectLabels();
+  else { syncCount(); syncEffectLabels(); }
 }
 
 function createRenderer(context: WebGL2RenderingContext): Renderer {
   const buffers: WebGLBuffer[] = [];
   const vaos: WebGLVertexArrayObject[] = [];
   let program: WebGLProgram | undefined;
-  let sprite: ReturnType<typeof createLightSprite> | undefined;
+  let sprites: LightSpriteGroup | undefined;
+  let extraLights: ReturnType<typeof createLightBuffer> | undefined;
   const dispose = () => {
-    sprite?.dispose();
+    sprites?.dispose();
+    extraLights?.dispose();
     buffers.forEach(buffer => context.deleteBuffer(buffer));
     vaos.forEach(vao => context.deleteVertexArray(vao));
     if (program) context.deleteProgram(program);
@@ -128,35 +152,52 @@ function createRenderer(context: WebGL2RenderingContext): Renderer {
     const cylinder = upload(cylinderGeometry);
     const floor = upload(floorGeometry);
     const worlds = CYLINDER_CENTERS.map(center => translationMatrix(center));
-    sprite = createLightSprite(context, {
-      position: MARKER_POSITION, diameter: MARKER_DIAMETER, marker: 'sphere',
-      light: { intensity: LIGHT_INTENSITY, range: 8, color: [1, 1, 1] },
-      shadows: true,
-      movement: { bounds: MOVEMENT_BOUNDS },
+    const group = createLightSpriteGroup(context, {
+      diameter: MARKER_DIAMETER, shadows: true,
       models: [...worlds.map(worldMatrix => ({ geometry: cylinderGeometry, worldMatrix })), { geometry: floorGeometry, castsShadow: false }],
     });
-    const lightSprite = sprite;
+    sprites = group;
+    const members: LightSpriteSnapshot[] = [];
+    const glow = () => glowToggle.checked ? { radius: Number(glowRadius.value) / 100, intensity: Number(glowIntensity.value) } : false;
+    const flicker = () => flickerToggle.checked ? { depth: Number(flickerDepth.value) / 100, speed: Number(flickerSpeed.value) } : false;
+    const motion = () => ({
+      speed: Number(movementSpeed.value),
+      speedVariation: Number(movementVariation.value) / 100,
+      stopProbability: Number(movementStops.value) / 100,
+    });
+    const setCount = (count: number) => {
+      while (members.length > count) members.pop()!.dispose();
+      while (members.length < count) {
+        const member = group.add({
+          position: markerStart(members.length),
+          light: { intensity: LIGHT_INTENSITY, range: 8 },
+          glow: glow(), flicker: flicker(),
+          movement: { bounds: MOVEMENT_BOUNDS, ...motion() },
+        });
+        if (!movementToggle.checked) member.setMovement(false);
+        members.push(member);
+      }
+    };
+    setCount(spriteCount);
     const configureEffects = () => {
-      lightSprite.setGlow(glowToggle.checked ? { radius: Number(glowRadius.value) / 100, intensity: Number(glowIntensity.value) } : false);
-      lightSprite.setFlicker(flickerToggle.checked ? { depth: Number(flickerDepth.value) / 100, speed: Number(flickerSpeed.value) } : false);
+      for (const member of group) {
+        member.setGlow(glow());
+        member.setFlicker(flicker());
+      }
       syncEffectLabels();
     };
-    configureEffects();
     const configureMovement = () => {
-      const configuration = {
-        speed: Number(movementSpeed.value),
-        speedVariation: Number(movementVariation.value) / 100,
-        stopProbability: Number(movementStops.value) / 100,
-      };
-      const current = lightSprite.movement;
-      const samePlanOptions = current?.speedVariation === configuration.speedVariation && current.stopProbability === configuration.stopProbability;
-      lightSprite.setMovement(movementToggle.checked
-        ? samePlanOptions ? { speed: configuration.speed } : configuration
-        : false);
+      const configuration = motion();
+      for (const member of group) {
+        const current = member.movement;
+        const samePlanOptions = current?.speedVariation === configuration.speedVariation && current.stopProbability === configuration.stopProbability;
+        member.setMovement(movementToggle.checked
+          ? samePlanOptions ? { speed: configuration.speed } : configuration
+          : false);
+      }
       syncEffectLabels();
     };
-    configureMovement();
-    const surfaceProgram = createProgram(context, vertexSource, fragmentSource(lightSprite.lightingGLSL));
+    const surfaceProgram = createProgram(context, vertexSource, fragmentSource(group.lightingGLSL));
     program = surfaceProgram;
     const worldLocation = context.getUniformLocation(surfaceProgram, 'world');
     const viewProjectionLocation = context.getUniformLocation(surfaceProgram, 'viewProjection');
@@ -173,30 +214,66 @@ function createRenderer(context: WebGL2RenderingContext): Renderer {
       context.bindVertexArray(mesh.vao);
       context.drawElements(context.TRIANGLES, mesh.count, context.UNSIGNED_SHORT, 0);
     };
+    const ambientOnly = context.getUniformLocation(surfaceProgram, 'ambientOnly');
+    const accumulate = context.getUniformLocation(surfaceProgram, 'accumulate');
+    const combine = context.getUniformLocation(surfaceProgram, 'combine');
+    context.useProgram(surfaceProgram);
+    context.uniform1i(context.getUniformLocation(surfaceProgram, 'extraLights'), 1);
+    const floorWorld = identityMatrix();
+    const drawSurfaces = () => {
+      drawMesh(floor, floorWorld, floorMaterial);
+      worlds.forEach((world, index) => drawMesh(cylinder, world, cylinderMaterials[index]));
+    };
     return {
       dispose,
       configureEffects,
       configureMovement,
-      resetMarker() { lightSprite.setPosition(MARKER_POSITION); },
-      get animated() { return lightSprite.isFlickering || lightSprite.isMoving; },
+      setCount,
+      resetMarkers() { members.forEach((member, index) => member.setPosition(markerStart(index))); },
+      get animated() { return members.some(member => member.isFlickering || member.isMoving); },
       draw(viewProjection, deltaSeconds) {
-        lightSprite.update(deltaSeconds);
+        group.update(deltaSeconds);
         context.viewport(0, 0, canvas.width, canvas.height);
         context.enable(context.DEPTH_TEST);
         context.depthFunc(context.LESS);
         context.depthMask(true);
         context.disable(context.BLEND);
         context.disable(context.CULL_FACE);
+        context.useProgram(surfaceProgram);
+        context.uniformMatrix4fv(viewProjectionLocation, false, new Float32Array(viewProjection));
+        const count = lightToggle.checked ? group.size : 0;
+        const lighting = { shadows: shadowToggle.checked, cameraPosition: camera.eye };
+        context.uniform1i(ambientOnly, count === 0 ? 1 : 0);
+        context.uniform1i(combine, count > 1 ? 1 : 0);
+        // Bind and draw each additional light before the next overwrites the shared shadow map.
+        if (count > 1) {
+          extraLights ??= createLightBuffer(context);
+          context.activeTexture(context.TEXTURE1);
+          extraLights.begin();
+          context.uniform1i(accumulate, 1);
+          for (let index = 1; index < count; index++) {
+            if (index === 2) {
+              context.depthFunc(context.EQUAL);
+              context.depthMask(false);
+              context.enable(context.BLEND);
+              context.blendFunc(context.ONE, context.ONE);
+            }
+            members[index].bindLighting(surfaceProgram, { ...lighting, ambient: 0 });
+            drawSurfaces();
+          }
+          extraLights.finish();
+          context.uniform1i(accumulate, 0);
+          context.disable(context.BLEND);
+          context.depthMask(true);
+          context.depthFunc(context.LESS);
+        }
+        // Apply ambient and tone mapping once, keeping the canvas depth for the marker batch.
         context.clearColor(0.028, 0.037, 0.055, 1);
         context.clear(context.COLOR_BUFFER_BIT | context.DEPTH_BUFFER_BIT);
-        context.useProgram(surfaceProgram);
-        lightSprite.setLight({ intensity: lightToggle.checked ? LIGHT_INTENSITY : 0 });
-        lightSprite.bindLighting(surfaceProgram, { ambient: AMBIENT, shadows: shadowToggle.checked, cameraPosition: camera.eye });
-        context.uniformMatrix4fv(viewProjectionLocation, false, new Float32Array(viewProjection));
-        drawMesh(floor, identityMatrix(), floorMaterial);
-        worlds.forEach((world, index) => drawMesh(cylinder, world, cylinderMaterials[index]));
+        if (count) members[0].bindLighting(surfaceProgram, { ...lighting, ambient: AMBIENT });
+        drawSurfaces();
         context.bindVertexArray(null);
-        lightSprite.render({ viewProjection });
+        group.render({ viewProjection });
       },
     };
   } catch (error) {
@@ -216,6 +293,27 @@ if (!gl) {
   let lastTime: number | undefined;
   let pointer: { id: number; x: number; y: number } | undefined;
 
+  let sampleStart: number | undefined;
+  let frameCount = 0;
+  const resetFPS = () => {
+    sampleStart = undefined;
+    frameCount = 0;
+    fps.value = '— FPS';
+  };
+  const recordFrame = (timestamp: number) => {
+    // The first draw establishes the baseline. Count only complete frame intervals.
+    if (sampleStart === undefined) {
+      sampleStart = timestamp;
+      return;
+    }
+    frameCount++;
+    const elapsed = timestamp - sampleStart;
+    if (elapsed < 1000) return;
+    fps.value = `${(frameCount * 1000 / elapsed).toFixed(1)} FPS`;
+    sampleStart = timestamp;
+    frameCount = 0;
+  };
+
   const redraw = () => {
     if (frame || suspended || document.hidden || !renderer || context.isContextLost()) return;
     frame = requestAnimationFrame(timestamp => {
@@ -230,10 +328,14 @@ if (!gl) {
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
+        resetFPS();
       }
       const projection = perspectiveMatrix(Math.PI / 4, width / height, 0.1, 100);
       renderer.draw(multiplyMatrices(projection, lookAtMatrix(camera.eye, CAMERA_TARGET)), deltaSeconds);
-      if (renderer.animated) redraw();
+      if (renderer.animated) {
+        recordFrame(timestamp);
+        redraw();
+      }
     });
   };
   const boot = () => {
@@ -253,6 +355,7 @@ if (!gl) {
     cancelAnimationFrame(frame);
     frame = 0;
     lastTime = undefined;
+    resetFPS();
     renderer?.dispose();
     renderer = undefined;
     const capturedPointer = pointer?.id;
@@ -293,33 +396,49 @@ if (!gl) {
     redraw();
   });
   resetButton.addEventListener('click', () => { camera.reset(); redraw(); });
-  lightToggle.addEventListener('change', redraw);
-  shadowToggle.addEventListener('change', redraw);
-  const applyEffects = () => {
-    renderer?.configureEffects();
+  const settingsChanged = () => {
+    resetFPS();
     if (!renderer?.animated) lastTime = undefined;
     redraw();
+  };
+  const changeCount = (delta: number) => {
+    if (!renderer) return;
+    const count = Math.max(0, spriteCount + delta);
+    renderer.setCount(count);
+    spriteCount = count;
+    syncCount();
+    if (!count) addButton.focus({ preventScroll: true });
+    settingsChanged();
+  };
+  addButton.addEventListener('click', () => changeCount(1));
+  removeButton.addEventListener('click', () => changeCount(-1));
+  lightToggle.addEventListener('change', settingsChanged);
+  shadowToggle.addEventListener('change', settingsChanged);
+  const applyEffects = () => {
+    renderer?.configureEffects();
+    settingsChanged();
   };
   glowToggle.addEventListener('change', applyEffects);
   flickerToggle.addEventListener('change', applyEffects);
   effectInputs.forEach(input => input.addEventListener('input', applyEffects));
   const applyMovement = () => {
     renderer?.configureMovement();
-    if (!renderer?.animated) lastTime = undefined;
-    redraw();
+    settingsChanged();
   };
   movementToggle.addEventListener('change', applyMovement);
   movementInputs.forEach(input => input.addEventListener('input', applyMovement));
-  resetMarkerButton.addEventListener('click', () => { renderer?.resetMarker(); lastTime = undefined; redraw(); });
+  resetMarkerButton.addEventListener('click', () => { renderer?.resetMarkers(); lastTime = undefined; settingsChanged(); });
   document.addEventListener('visibilitychange', () => {
     cancelAnimationFrame(frame);
     frame = 0;
     lastTime = undefined;
+    resetFPS();
     if (!document.hidden) redraw();
   });
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
     stop();
+    disableControls(true);
     status.textContent = 'The scene is paused while the graphics connection recovers.';
   });
   canvas.addEventListener('webglcontextrestored', boot);

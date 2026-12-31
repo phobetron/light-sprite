@@ -12,7 +12,7 @@ pnpm add light-sprite
 
 The package exposes ES module imports and includes TypeScript declarations. Use it from an ESM-capable frontend project. Drawing requires a browser with a WebGL 2 context; geometry, matrix, material-value, and CPU bounds helpers can also be used without a rendering context.
 
-[Draw a marker](#draw-a-marker) · [Light your scene](#light-your-scene) · [API overview](#api-overview) · [Materials](#surface-materials) · [Shadows](#shadows) · [Movement](#movement) · [Effects](#glow-and-flicker) · [Bounds](#automatic-bounds) · [Lifecycle](#ownership-and-lifecycle)
+[Draw a marker](#draw-a-marker) · [Draw multiple sprites](#draw-multiple-sprites) · [Light your scene](#light-your-scene) · [API overview](#api-overview) · [Materials](#surface-materials) · [Shadows](#shadows) · [Movement](#movement) · [Effects](#glow-and-flicker) · [Bounds](#automatic-bounds) · [Lifecycle](#ownership-and-lifecycle)
 
 ## Draw a marker
 
@@ -109,6 +109,48 @@ function drawFrame(deltaSeconds: number) {
 The host clears its target at the start of the frame. The library never clears it or starts an animation loop. Convert successive `requestAnimationFrame` timestamps to seconds with `(now - previous) / 1000`. For an otherwise static scene, `sprite.isMoving || sprite.isFlickering` tells you whether the source needs continuing updates; camera, model, or option changes still require a redraw.
 
 Lighting helpers return linear RGB. The example applies Reinhard tone mapping and sRGB output conversion; omit either if your renderer already performs that step. Light strength uses inverse-square attenuation with a near-source clamp and an optional smooth range cutoff. Use `sprite.lightingGLSL` so the shader matches the controller's shadow configuration; `LIGHT_SPRITE_GLSL` is also exported for non-shadow integrations.
+
+## Draw multiple sprites
+
+Use one `createLightSpriteGroup(gl, options?)` per shared marker shape, size, model set and shadow configuration. It shares the triangle collision hierarchy, shader programs, geometry buffers and context listeners. You can add and remove members at runtime without choosing a capacity. Device memory, movement planning, pixel coverage and the cost of lighting your surfaces determine the practical count.
+
+```ts
+import { createLightSpriteGroup, type MovementOptions } from 'light-sprite';
+
+// Use the canvas and camera from the marker example. Add your scene meshes to models.
+const group = createLightSpriteGroup(gl, { diameter: 0.04, models: [] });
+const movement: MovementOptions = {
+  bounds: { shape: 'sphere', center: [0, 0, 0], radius: 0.2 },
+  distance: 0.1,
+};
+const warm = group.add({
+  position: [-0.1, 0, 0], light: { color: [1, 0.5, 0.1] }, movement, glow: true, flicker: true,
+});
+group.add({
+  position: [0.1, 0, 0], light: { color: [0.2, 0.6, 1] }, movement, glow: true, flicker: true,
+});
+
+function drawFrame(deltaSeconds: number) {
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  group.update(deltaSeconds);
+  // Draw your opaque surfaces here.
+  group.render({ viewProjection });
+}
+
+// warm.dispose() removes just the warm light.
+// group.dispose() releases shared resources and all remaining lights.
+```
+
+- `group.add(options?)` accepts `position`, `light`, `movement`, `glow` and `flicker`. It returns a full [controller](#controller). Movement and flicker default to seeds 1, 2, 3 and so on in insertion order. Set explicit seeds to replay a particular sequence. Sprites avoid registered geometry and can cross one another's paths.
+- `group.size` tracks live members. Iterate with `for (const sprite of group)` in insertion order. If your renderer supplies point lights, use each member's `sprite.light` snapshot after updating.
+- `group.update(deltaSeconds)` samples movement obstacle transforms once per group. `group.render({ viewProjection })` submits all opaque markers in one instanced draw, then all visible halo layers in one additional draw when needed. Calling individual members' update or render methods too will advance or draw them twice.
+- `group.getModelBounds()` and `group.refreshBounds()` operate on shared models. A refresh through any member affects the whole group. If the replacement geometry blocks a configured path, the previous geometry stays in use.
+
+### Lighting surfaces with several sprites
+
+Compile a surface shader with `group.lightingGLSL`. Each `sprite.bindLighting(program, options)` sets the uniforms for **one** light. Draw receivers before binding the next member. A shadow-enabled group reuses one cubemap and regenerates its six faces when switching light positions. You can skip shadows for selected lights with `{ shadows: false }`.
+
+For opaque surfaces, draw the first light with ambient and depth writes. For each additional light, use zero ambient, equal-depth testing, disabled depth writes and additive blending (`gl.FUNC_ADD` with `gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE)`). Accumulate linear RGB, then tone-map and convert the result once. Restore your renderer's state after the lighting passes. The host controls how many lights affect each surface and how often it redraws receivers.
 
 ## API overview
 
@@ -242,7 +284,7 @@ Here `cylinderModels` and `floorGeometry` are your scene data. Registered models
 | --- | --- | --- |
 | `speed` | `1` | Positive relative pace multiplier: `0.5` is half pace, `2` is twice the pace. Not a speed in metres per second. |
 | `distance` | `2` | Conservative maximum length of each curved leg, not just endpoint separation. |
-| `seed` | `1` | Unsigned 32-bit seed for repeatable motion. |
+| `seed` | `1` for standalone sprites, insertion order for group members | Unsigned 32-bit seed for repeatable motion. |
 | `stopProbability` | `0.25` | Probability of a planned stop, in `[0, 1]`; stops have no extra dwell time. |
 | `speedVariation` | `0.45` | Randomly lowers each leg's reference pace by up to this fraction; `0` removes this variation. |
 | `maxDeltaSeconds` | `0.25` | Maximum scaled movement time accepted per update; greater than zero and at most `1`. |
@@ -295,7 +337,7 @@ Glow is a camera-facing halo centred on the marker's local origin. `radius` defa
 
 The halo respects existing depth, adds light without changing destination alpha, and does not write depth. Its sixteen rear depth layers soften intersections with nearby surfaces while retaining foreground occlusion, in one additional instanced draw. This is a view-dependent approximation, not full-scene bloom. Standard symmetric perspective and orthographic cameras are supported. Large screen-space halos add fragment work.
 
-Flicker smoothly varies brightness between `1 - depth` and `1`, without exceeding the steady output. Defaults are depth `0.35` (allowed `[0, 1]`), speed `2` smooth random keyframes per second, and unsigned 32-bit seed `1`. One multiplier controls the light, marker, and glow together. Colour, bounds, and shadow-map validity are unchanged.
+Flicker smoothly varies brightness between `1 - depth` and `1`, without exceeding the steady output. Defaults are depth `0.35` (allowed `[0, 1]`), speed `2` smooth random keyframes per second, and unsigned 32-bit seed `1` for standalone sprites or insertion order for group members. One multiplier controls the light, marker, and glow together. Colour, bounds, and shadow-map validity are unchanged.
 
 Use `isFlickering` with `isMoving` for scheduling. Disabled or zero-depth flicker needs no continuing frames. Changing speed or nonzero depth preserves phase; enabling flicker again, changing its seed, or restoring nonzero depth restarts at full brightness. Context loss freezes the clock; restoration preserves its phase. Hosts can pause updates while hidden or when honouring motion preferences.
 
@@ -324,7 +366,7 @@ GPU geometry accepts `byteStride`, `byteOffset`, a vertex `count`, and optional 
 
 `render()` uses the current framebuffer and viewport, inherits scissor/stencil clipping, and restores the program, VAO, and depth/blend/cull/mask state it changes. It uses conventional forward depth with `LEQUAL`. Draw the marker after opaque surfaces and before host post-processing, outside active transform feedback. The [reserved shadow texture unit](#shadows) is the binding exception to account for in your renderer.
 
-Call `sprite.dispose()` when removing the source. It removes listeners and releases owned GPU resources, including shadow maps. It does not delete consumer programs, model buffers, or arrays. Repeated disposal is safe; other controller methods reject use afterward. The host is responsible for stopping its own frame callbacks and disposing its own geometry/programs.
+Call `sprite.dispose()` when removing a standalone source, or `group.dispose()` when removing a group. Disposing an individual member leaves the shared resources available to the group. Disposing the owner removes listeners and releases owned GPU resources, including shadow maps. It does not delete consumer programs, model buffers, or arrays. Repeated disposal is safe; other controller methods reject use afterward. The host is responsible for stopping its own frame callbacks and disposing its own geometry/programs.
 
 On context loss, updates, rendering, and lighting binding pause. The controller rebuilds its GPU resources from CPU snapshots after restoration and retains movement/flicker state. The host must rebuild its own surface programs and model resources. Use the controller's `lightingGLSL` for new programs; replace registered GPU buffer references and call `refreshBounds()`, or recreate the controller. Creating a controller while its context is lost is rejected.
 
@@ -337,7 +379,7 @@ pnpm install
 pnpm dev
 ```
 
-Open the URL printed by the dev server. The demo shows lit cylinders, a moving marker, orbit controls, and independent movement, lighting, shadow, glow, and flicker controls. You do not need to install browser-test tooling just to run it.
+Open the URL printed by the dev server. Use **+** and **−** in the scene to add sprites and remove the most recent one. The FPS counter averages animation frames over one second and starts a fresh sample after sprite count or effect changes. It shows **— FPS** while sampling or idle. Remove all sprites to see the cylinders under ambient light alone. Movement, lighting, shadows, glow and flicker apply to the whole group. Resetting the markers returns each to its own starting point. Drag to orbit the scene. You do not need to install browser-test tooling just to run it.
 
 ```sh
 pnpm exec playwright install chromium # One-time setup for browser tests.

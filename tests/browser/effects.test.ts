@@ -44,11 +44,12 @@ test('glow radius, intensity and sixteen layers produce additive pixels', async 
       equal(render(source), plain, 'Disabling glow restores the original marker pixels');
       source.setGlow(true);
       equal(render(source), glowing, 'Re-enabling glow preserves numeric settings');
-      const uniform1f = gl.uniform1f.bind(gl), drawInstanced = gl.drawArraysInstanced.bind(gl);
-      let haloDraws = 0;
-      gl.uniform1f = (location, value) => {
-        check(Number.isFinite(Math.fround(value)), 'Supported glow options upload finite scalar uniforms');
-        return uniform1f(location, value);
+      const upload = gl.bufferSubData.bind(gl), drawInstanced = gl.drawArraysInstanced.bind(gl);
+      let haloDraws = 0, uploads = 0;
+      gl.bufferSubData = (target: number, offset: number, data: AllowSharedBufferSource, start: number = 0, length?: number) => {
+        uploads++;
+        check(data instanceof Float32Array && data.every(Number.isFinite), 'Supported glow options upload finite instance attributes');
+        return upload(target, offset, data, start, length);
       };
       gl.drawArraysInstanced = (...args) => {
         haloDraws++;
@@ -58,9 +59,10 @@ test('glow radius, intensity and sixteen layers produce additive pixels', async 
       try {
         source.setGlow({ falloff: 500000 });
         equal(render(source).center, plain.center, 'Large falloff leaves the opaque marker unchanged');
+        equal(uploads, 2, 'The marker and halo both upload instance attributes');
         equal(haloDraws, 1, 'Layered glow needs one instanced draw');
       } finally {
-        gl.uniform1f = uniform1f;
+        gl.bufferSubData = upload;
         gl.drawArraysInstanced = drawInstanced;
         source.setGlow(originalGlow);
       }
