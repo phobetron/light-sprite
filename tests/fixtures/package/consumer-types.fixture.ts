@@ -64,9 +64,14 @@ const lightingOptions: LightingOptions = { cameraPosition: readonlyVector, ambie
 sprite.bindLighting(program, lightingOptions);
 
 const shared: LightSpriteGroupOptions = { marker: 'cube', models: [] };
-const member: LightSpriteMemberOptions = { position: readonlyVector, light: lightOptions };
+const steadyDuration = [0.4, 1.2] as const;
+const member: LightSpriteMemberOptions = { position: readonlyVector, light: lightOptions, flicker: { steadyDuration } };
 const group: LightSpriteGroup = createLightSpriteGroup(gl, shared);
 const added: LightSpriteSnapshot = group.add(member);
+sprite.setFlicker({ steadyDuration: added.flicker.steadyDuration, speed: 12.5 });
+sprite.setFlicker({ steadyDuration: null });
+// @ts-expect-error A steady interval requires a minimum and maximum.
+group.add({ flicker: { steadyDuration: 0.75 } });
 for (const source of group) gl.uniform3fv(null, source.light.color);
 // @ts-expect-error Models belong to the group.
 group.add({ models: [] });

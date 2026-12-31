@@ -243,6 +243,22 @@ test('caller clock dims marker, halo and receiver coherently', async ({ gpuPage 
         check(!source.isFlickering && source.brightness === 1 && source.light.intensity === 1, 'Disabling flicker restores base intensity immediately');
         equal(render(source), glowing, 'Disabling flicker restores marker and halo pixels');
         equal(receiver(), receiverBright, 'Disabling flicker restores consumer illumination');
+        source.setFlicker({ steadyDuration: [0.5, 1], speed: 8, seed: 0 });
+        source.update(0.375);
+        check(source.isFlickering && source.brightness === 1, 'Steady intervals keep the caller clock running');
+        equal(render(source), glowing, 'The body and halo hold at full brightness');
+        equal(receiver(), receiverBright, 'The receiver holds at full brightness');
+        source.update(0.25);
+        const dip = source.brightness;
+        check(dip < 0.65, 'The first seeded interval leads to a fast dip');
+        const dipped = render(source);
+        near(dipped.center[0], 255 * dip, 2, 'The body follows the dip');
+        near(dipped.ring[0], glowing.ring[0] * dip, haloTolerance(dip), 'The halo follows the dip');
+        near(receiver(), receiverBright * dip, 2, 'The receiver follows the dip');
+        throws(() => source.setFlicker({ steadyDuration: [1, 1] }), 'Fixed intervals are rejected');
+        equal(source.brightness, dip, 'Invalid timing edits leave the dip intact');
+        source.update(0.125);
+        equal(source.brightness, 1, 'The dip ends at full brightness');
         source.setFlicker({ depth: 0 });
         check(!source.isFlickering, 'Zero depth does not require continuous frames');
       } finally {

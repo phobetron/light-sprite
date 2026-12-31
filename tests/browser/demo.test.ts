@@ -134,6 +134,31 @@ test('The scene redraws at a narrow viewport', async ({ demoPage: page }) => {
   assert.ok(narrow.width > 0 && narrow.width < lit.width && narrow.white > 0, 'Responsive canvas redraws at a narrow viewport');
 });
 
+test('Random steady intervals use distinct bounds and toggle with flicker', async ({ demoPage: page }) => {
+  await page.getByText('Effect settings', { exact: true }).click();
+  const flicker = page.getByLabel('Flicker', { exact: true });
+  const intervals = page.getByLabel('Random steady intervals');
+  const minimum = page.getByLabel('Minimum steady time (s)');
+  const maximum = page.getByLabel('Maximum steady time (s)');
+  assert.ok(await intervals.isDisabled());
+  await flicker.check();
+  assert.ok(await minimum.isDisabled() && await maximum.isDisabled());
+  await intervals.check();
+  await setRange(page, 'Flicker speed (changes/s)', '12.5');
+  assert.equal(await page.locator('#flicker-speed-value').textContent(), '12.5/s');
+  await setRange(page, 'Minimum steady time (s)', '1.2');
+  assert.equal(await maximum.inputValue(), '1.25');
+  await setRange(page, 'Maximum steady time (s)', '0.5');
+  assert.equal(await minimum.inputValue(), '0.45');
+  assert.equal(await page.locator('#steady-min-value').textContent(), '0.45 s');
+  await page.getByRole('button', { name: 'Add sprite' }).click();
+  assert.equal((await readScene(page)).error, 0);
+  await intervals.uncheck();
+  assert.ok(await minimum.isDisabled() && await maximum.isDisabled());
+  await flicker.uncheck();
+  assert.ok(await intervals.isDisabled());
+});
+
 test('Adding and removing sprites changes the lit scene and supports an empty group', async ({ demoPage: page }) => {
   const add = page.getByRole('button', { name: 'Add sprite' });
   const remove = page.getByRole('button', { name: 'Remove sprite' });

@@ -13,6 +13,8 @@ export interface FlickerOptions {
   depth?: number;
   /** Smooth random keyframes per second. Default: 2. */
   speed?: number;
+  /** Random full-brightness interval in seconds between dips. Null restores continuous flicker. */
+  steadyDuration?: readonly [minSeconds: number, maxSeconds: number] | null;
   /** Unsigned 32-bit seed for repeatable flicker. Defaults to 1 or group insertion order. */
   seed?: number;
 }
@@ -26,6 +28,7 @@ export interface ResolvedFlicker {
   enabled: boolean;
   depth: number;
   speed: number;
+  steadyDuration?: readonly [minSeconds: number, maxSeconds: number];
   seed: number;
 }
 
@@ -62,13 +65,22 @@ export function resolveFlicker(input: boolean | FlickerOptions | undefined, prev
   optionObject(input, 'flicker');
   const base = previous ?? { enabled: false, depth: 0.35, speed: 2, seed };
   const options = typeof input === 'object' ? input : undefined;
-  const result = {
+  const result: ResolvedFlicker = {
     enabled: input !== undefined && input !== false,
     depth: options?.depth ?? base.depth,
     speed: options?.speed ?? base.speed,
     seed: options?.seed ?? base.seed,
   };
   if (!Number.isFinite(result.depth) || result.depth < 0 || result.depth > 1) throw new RangeError('flicker.depth must be between zero and one');
+  const range = options?.steadyDuration === undefined ? previous?.steadyDuration : options.steadyDuration;
+  if (range != null) {
+    if (!Array.isArray(range) || range.length !== 2 || !(range[0] < range[1])) {
+      throw new RangeError('flicker.steadyDuration must be an increasing pair of seconds');
+    }
+    float32(range[0], 'flicker.steadyDuration', false);
+    float32(range[1], 'flicker.steadyDuration', true);
+    result.steadyDuration = Object.freeze([range[0], range[1]] as const);
+  }
   float32(result.speed, 'flicker.speed', true);
   if (!Number.isInteger(result.seed) || result.seed < 0 || result.seed > 0xffffffff) throw new RangeError('flicker.seed must be an unsigned 32-bit integer');
   return result;
@@ -84,37 +96,64 @@ function noise(node: number, seed: number): number {
   return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff;
 }
 
+function ease(t: number): number {
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+// A bounded seeded sequence lets very large time jumps skip whole cycles.
+const GAP_PERIOD = 4096;
+
 /**
- * Pure, explicitly advanced effect clock. Noise is smooth at keyframes and only dims.
- * Speed/depth edits preserve phase; enabling, restoring nonzero depth, or changing
- * seed restarts at brightness one. Disabled clocks do not accumulate elapsed time.
+ * With a steady interval, negative phase counts down the remaining hold in
+ * keyframes. A dip runs from phase 0 to 2 with its minimum at 1.
  */
 export class FlickerClock {
   private options: ResolvedFlicker;
   private phase = 0;
   private compensation = 0;
+  private index = 0;
 
   constructor(options: ResolvedFlicker) {
     this.options = resolveFlicker(options.enabled ? options : false, options);
+    this.phase = -this.gap(0);
+  }
+
+  private gap(index: number): number {
+    const { steadyDuration, speed, seed } = this.options;
+    if (!steadyDuration) return 0;
+    const [min, max] = steadyDuration;
+    // Separate timing from depth and decorrelate neighbouring group seeds.
+    return (min + (max - min) * noise(index + 1, Math.imul(seed, 0x9e3779b1) + 1)) * speed;
   }
 
   get active(): boolean { return this.options.enabled && this.options.depth > 0; }
+
   get brightness(): number {
-    if (!this.active) return 1;
+    if (!this.active || this.phase <= 0) return 1;
+    const { steadyDuration, seed, depth } = this.options;
+    if (steadyDuration) {
+      const strength = 0.5 + 0.5 * noise(this.index + 1, seed);
+      return 1 - depth * strength * Math.min(1, ease(1 - Math.abs(1 - this.phase)));
+    }
     const node = Math.floor(this.phase);
-    const fraction = this.phase - node;
-    const smooth = fraction * fraction * fraction * (fraction * (fraction * 6 - 15) + 10);
-    const first = noise(node, this.options.seed);
-    const second = noise((node + 1) % PERIOD, this.options.seed);
-    return Math.max(1 - this.options.depth, Math.min(1, 1 - this.options.depth * (first + (second - first) * smooth)));
+    const first = noise(node, seed);
+    const second = noise((node + 1) % PERIOD, seed);
+    return Math.max(1 - depth, Math.min(1, 1 - depth * (first + (second - first) * ease(this.phase - node))));
   }
 
   set(options: ResolvedFlicker): void {
     const next = resolveFlicker(options.enabled ? options : false, options);
-    const reset = !this.active || !next.enabled || next.depth === 0 || next.seed !== this.options.seed;
+    const old = this.options;
+    const reset = !this.active || next.seed !== old.seed ||
+      next.steadyDuration?.[0] !== old.steadyDuration?.[0] || next.steadyDuration?.[1] !== old.steadyDuration?.[1];
     this.options = next;
-    if (reset) {
-      this.phase = 0;
+    if (reset || !this.active) {
+      this.index = 0;
+      this.phase = -this.gap(0);
+      this.compensation = 0;
+    } else if (this.phase < 0 && next.speed !== old.speed) {
+      // Changing dip speed must preserve the remaining steady time in seconds.
+      this.phase *= next.speed / old.speed;
       this.compensation = 0;
     }
   }
@@ -124,12 +163,26 @@ export class FlickerClock {
     if (!this.active || deltaSeconds === 0) return;
     const advance = deltaSeconds * this.options.speed;
     if (!Number.isFinite(advance)) throw new RangeError('deltaSeconds times flicker.speed must be finite');
-    // Compensated accumulation avoids cadence-dependent drift. Reduce huge advances
-    // before adding, so the phase stays bounded and the sum cannot overflow.
-    const adjusted = (advance % PERIOD) - this.compensation;
-    const sum = this.phase + adjusted;
-    const compensation = (sum - this.phase) - adjusted;
-    this.phase = sum >= PERIOD ? sum - PERIOD : sum < 0 ? sum + PERIOD : sum;
-    this.compensation = compensation;
+    const range = this.options.steadyDuration;
+    // Compensated accumulation avoids cadence-dependent drift.
+    const adjusted = (range ? advance : advance % PERIOD) - this.compensation;
+    let sum = this.phase + adjusted;
+    this.compensation = (sum - this.phase) - adjusted;
+    if (range) {
+      // Only scan a full sequence when the caller could have skipped one.
+      // Ordinary updates sample a new hold only when the current dip ends.
+      if (sum >= GAP_PERIOD * (2 + range[0] * this.options.speed)) {
+        let cycle = 0;
+        for (let i = 0; i < GAP_PERIOD; i++) cycle += 2 + this.gap(i);
+        sum %= cycle;
+      }
+      while (sum >= 2) {
+        this.index = (this.index + 1) % GAP_PERIOD;
+        sum -= 2 + this.gap(this.index);
+      }
+      this.phase = sum;
+    } else {
+      this.phase = sum >= PERIOD ? sum - PERIOD : sum < 0 ? sum + PERIOD : sum;
+    }
   }
 }

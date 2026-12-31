@@ -31,7 +31,10 @@ const glowRadius = document.querySelector<HTMLInputElement>('#glow-radius')!;
 const glowIntensity = document.querySelector<HTMLInputElement>('#glow-intensity')!;
 const flickerDepth = document.querySelector<HTMLInputElement>('#flicker-depth')!;
 const flickerSpeed = document.querySelector<HTMLInputElement>('#flicker-speed')!;
-const effectInputs = [glowRadius, glowIntensity, flickerDepth, flickerSpeed];
+const intervals = document.querySelector<HTMLInputElement>('#flicker-intervals')!;
+const steadyMin = document.querySelector<HTMLInputElement>('#steady-min')!;
+const steadyMax = document.querySelector<HTMLInputElement>('#steady-max')!;
+const effectInputs = [glowRadius, glowIntensity, flickerDepth, flickerSpeed, intervals, steadyMin, steadyMax];
 const resetButton = document.querySelector<HTMLButtonElement>('#reset-view')!;
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const camera = new OrbitCamera();
@@ -91,8 +94,11 @@ function syncEffectLabels(): void {
   document.querySelector<HTMLOutputElement>('#glow-intensity-value')!.value = Number(glowIntensity.value).toFixed(1);
   document.querySelector<HTMLOutputElement>('#flicker-depth-value')!.value = `${flickerDepth.value}%`;
   document.querySelector<HTMLOutputElement>('#flicker-speed-value')!.value = `${flickerSpeed.value}/s`;
+  document.querySelector<HTMLOutputElement>('#steady-min-value')!.value = `${steadyMin.value} s`;
+  document.querySelector<HTMLOutputElement>('#steady-max-value')!.value = `${steadyMax.value} s`;
   glowRadius.disabled = glowIntensity.disabled = !glowToggle.checked;
-  flickerDepth.disabled = flickerSpeed.disabled = !flickerToggle.checked;
+  flickerDepth.disabled = flickerSpeed.disabled = intervals.disabled = !flickerToggle.checked;
+  steadyMin.disabled = steadyMax.disabled = !flickerToggle.checked || !intervals.checked;
   document.querySelector<HTMLOutputElement>('#movement-speed-value')!.value = `${Number(movementSpeed.value).toFixed(2)}×`;
   document.querySelector<HTMLOutputElement>('#movement-variation-value')!.value = `${movementVariation.value}%`;
   document.querySelector<HTMLOutputElement>('#movement-stops-value')!.value = `${movementStops.value}%`;
@@ -159,7 +165,11 @@ function createRenderer(context: WebGL2RenderingContext): Renderer {
     sprites = group;
     const members: LightSpriteSnapshot[] = [];
     const glow = () => glowToggle.checked ? { radius: Number(glowRadius.value) / 100, intensity: Number(glowIntensity.value) } : false;
-    const flicker = () => flickerToggle.checked ? { depth: Number(flickerDepth.value) / 100, speed: Number(flickerSpeed.value) } : false;
+    const flicker = () => flickerToggle.checked ? {
+      depth: Number(flickerDepth.value) / 100,
+      speed: Number(flickerSpeed.value),
+      steadyDuration: intervals.checked ? [steadyMin.valueAsNumber, steadyMax.valueAsNumber] as const : null,
+    } : false;
     const motion = () => ({
       speed: Number(movementSpeed.value),
       speedVariation: Number(movementVariation.value) / 100,
@@ -420,7 +430,13 @@ if (!gl) {
   };
   glowToggle.addEventListener('change', applyEffects);
   flickerToggle.addEventListener('change', applyEffects);
-  effectInputs.forEach(input => input.addEventListener('input', applyEffects));
+  effectInputs.forEach(input => input.addEventListener('input', () => {
+    if (steadyMin.valueAsNumber >= steadyMax.valueAsNumber) {
+      if (input === steadyMin) steadyMax.valueAsNumber = steadyMin.valueAsNumber + Number(steadyMax.step);
+      else steadyMin.valueAsNumber = steadyMax.valueAsNumber - Number(steadyMin.step);
+    }
+    applyEffects();
+  }));
   const applyMovement = () => {
     renderer?.configureMovement();
     settingsChanged();

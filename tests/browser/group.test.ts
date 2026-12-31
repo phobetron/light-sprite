@@ -245,7 +245,7 @@ test('default seeds diverge and explicit seeds reproduce independent standalone 
       b.setMovement(movement);
       b.setFlicker(true);
       equal([a.movement?.seed, a.flicker.seed, b.movement?.seed, b.flicker.seed], [1, 1, 2, 2], 'Seeds follow successful additions');
-      const options = { movement: { ...movement, seed: 0 }, flicker: { seed: 0 } };
+      const options = { movement: { ...movement, seed: 0 }, flicker: { seed: 0, speed: 10, steadyDuration: [0.4, 1.2] as const } };
       const replay = group.add(options);
       const standalone = gpu.sprite(options);
       for (let frame = 0; frame < 300; frame++) {

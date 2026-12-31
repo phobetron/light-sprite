@@ -339,7 +339,25 @@ The halo respects existing depth, adds light without changing destination alpha,
 
 Flicker smoothly varies brightness between `1 - depth` and `1`, without exceeding the steady output. Defaults are depth `0.35` (allowed `[0, 1]`), speed `2` smooth random keyframes per second, and unsigned 32-bit seed `1` for standalone sprites or insertion order for group members. One multiplier controls the light, marker, and glow together. Colour, bounds, and shadow-map validity are unchanged.
 
-Use `isFlickering` with `isMoving` for scheduling. Disabled or zero-depth flicker needs no continuing frames. Changing speed or nonzero depth preserves phase; enabling flicker again, changing its seed, or restoring nonzero depth restarts at full brightness. Context loss freezes the clock; restoration preserves its phase. Hosts can pause updates while hidden or when honouring motion preferences.
+### Quick dips with random steady intervals
+
+Set `steadyDuration` to a pair of seconds to hold full brightness for a randomly chosen interval before each dip. Omit it for continuous flicker.
+
+```ts
+sprite.setFlicker({
+  depth: 0.5,
+  speed: 12.5,
+  steadyDuration: [0.4, 1.2],
+});
+```
+
+In this example the sprite stays bright for 0.4–1.2 seconds, dims over 80 ms, then returns to full brightness over 80 ms. The next interval starts when the dip ends. Each dip uses a random half to all of the configured depth. Its total duration is `2 / speed` seconds, independent of the steady interval.
+
+The minimum must be nonnegative and strictly less than the maximum. Both must fit finite float32 values. A single duration or equal endpoints are invalid. Use `sprite.setFlicker({ steadyDuration: null })` to resume continuous flicker. Boolean toggles retain the range.
+
+The seed makes the sequence repeatable. Each member has its own clock. The interval sequence repeats after 4,096 dips so the clock can skip whole cycles on large time jumps without storing a schedule. Changing the range or seed restarts at full brightness. Changing speed preserves the remaining steady time or the progress of a dip.
+
+Use `isFlickering` with `isMoving` for scheduling. It stays true during steady intervals so the caller can keep advancing the clock. Disabled or zero-depth flicker needs no continuing frames. Changing speed or nonzero depth preserves phase. Enabling flicker again or restoring nonzero depth restarts at full brightness. Context loss freezes the clock and restoration preserves its phase. Hosts can pause updates while hidden or when honouring motion preferences.
 
 Effect setters validate atomically. Boolean toggles preserve previous numeric settings; option objects enable the effect and merge settings. Zero light intensity stops surface illumination while leaving the marker visible; flicker still controls its brightness.
 
@@ -380,6 +398,8 @@ pnpm dev
 ```
 
 Open the URL printed by the dev server. Use **+** and **−** in the scene to add sprites and remove the most recent one. The FPS counter averages animation frames over one second and starts a fresh sample after sprite count or effect changes. It shows **— FPS** while sampling or idle. Remove all sprites to see the cylinders under ambient light alone. Movement, lighting, shadows, glow and flicker apply to the whole group. Resetting the markers returns each to its own starting point. Drag to orbit the scene. You do not need to install browser-test tooling just to run it.
+
+Enable **Flicker**, open **Effect settings**, then turn on **Random steady intervals**. Adjust the minimum and maximum holds independently of flicker speed. The sliders keep the bounds at least 0.05 seconds apart.
 
 ```sh
 pnpm exec playwright install chromium # One-time setup for browser tests.

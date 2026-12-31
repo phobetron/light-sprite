@@ -16,10 +16,22 @@ describe('effect configuration', () => {
     expect(resolveGlow(false, 5, glow)).toEqual({ ...glow, enabled: false });
     expect(resolveGlow(true, 5, glow)).toEqual(glow);
     expect(resolveGlow({ intensity: 0 }, 5, glow)).toEqual({ ...glow, intensity: 0 });
-    const flicker = resolveFlicker({ depth: 0.8, speed: 3, seed: 123 });
+    const flicker = resolveFlicker({ depth: 0.8, speed: 3, seed: 123, steadyDuration: [0.4, 1.2] });
     expect(resolveFlicker(false, flicker)).toEqual({ ...flicker, enabled: false });
     expect(resolveFlicker(true, flicker)).toEqual(flicker);
     expect(resolveFlicker({ speed: 4 }, flicker)).toEqual({ ...flicker, speed: 4 });
+    expect(resolveFlicker({ steadyDuration: null }, flicker).steadyDuration).toBeUndefined();
+  });
+
+  it('requires an increasing pair of finite, nonnegative seconds and copies the input', () => {
+    for (const range of [0.5, [], [1], [1, 2, 3], [0, 0], [1, 1], [2, 1], [-1, 1], [NaN, 1], [0, Infinity], [0, '1']]) {
+      expect(() => resolveFlicker({ steadyDuration: range as [number, number] })).toThrow();
+    }
+    const range: [number, number] = [0, 0.8];
+    const effect = resolveFlicker({ steadyDuration: range });
+    range[1] = 3;
+    expect(effect.steadyDuration).toEqual([0, 0.8]);
+    expect(Object.isFrozen(effect.steadyDuration)).toBe(true);
   });
 
   it('rejects invalid ranges and float32 overflow or positive underflow', () => {
@@ -33,6 +45,70 @@ describe('effect configuration', () => {
     for (const value of [-1, 1.5, NaN, Infinity, 0x100000000]) expect(() => resolveFlicker({ seed: value })).toThrow();
     expect(resolveFlicker({ seed: 0xffffffff, depth: 1 }).seed).toBe(0xffffffff);
     expect(resolveGlow({ radius: Math.fround(3.4e38), intensity: 0 }, 5).radius).toBe(Math.fround(3.4e38));
+  });
+});
+
+describe('random steady intervals', () => {
+  function sample(seed: number, speed: number) {
+    const effect = new FlickerClock(resolveFlicker({ depth: 0.5, speed, seed, steadyDuration: [0.4, 1.2] }));
+    const holds: number[] = [], dips: number[] = [];
+    let steady = true, start = 0;
+    for (let ms = 1; ms <= 30000; ms++) {
+      effect.update(0.001);
+      const bright = effect.brightness === 1;
+      if (bright === steady) continue;
+      (steady ? holds : dips).push(ms - start);
+      steady = bright;
+      start = ms;
+    }
+    return { holds, dips };
+  }
+
+  it('varies each hold within the bounds and keeps dip speed independent', () => {
+    const fast = sample(17, 12.5);
+    const slow = sample(17, 10);
+    expect(fast).toEqual(sample(17, 12.5));
+    expect(fast.holds).not.toEqual(sample(18, 12.5).holds);
+    expect(new Set(fast.holds).size).toBeGreaterThan(20);
+    // Each observed boundary is quantised to a millisecond.
+    expect(fast.holds.every(ms => ms >= 399 && ms <= 1201)).toBe(true);
+    expect(slow.holds.every((ms, i) => Math.abs(ms - fast.holds[i]) <= 1)).toBe(true);
+    expect(fast.dips.every(ms => Math.abs(ms - 160) <= 1)).toBe(true);
+    expect(slow.dips.every(ms => Math.abs(ms - 200) <= 1)).toBe(true);
+  });
+
+  it('preserves holds and dip phase on speed edits and resets on range changes', () => {
+    const options = resolveFlicker({ seed: 0, speed: 4, steadyDuration: [0.5, 1] });
+    const effect = new FlickerClock(options);
+    effect.update(0.25);
+    const faster = resolveFlicker({ speed: 8 }, options);
+    effect.set(faster);
+    effect.update(0.25);
+    expect(effect.brightness).toBe(1);
+    effect.update(0.125);
+    const dim = effect.brightness;
+    expect(dim).toBeLessThan(1);
+    effect.set(options);
+    expect(effect.brightness).toBe(dim);
+    effect.set(resolveFlicker({ steadyDuration: [1, 2] }, options));
+    expect(effect.brightness).toBe(1);
+    effect.update(0.9);
+    expect(effect.brightness).toBe(1);
+  });
+
+  it('crosses many gaps deterministically and bounds the work for huge updates', () => {
+    const options = resolveFlicker({ seed: 31, speed: 8, steadyDuration: [0.01, 0.04] });
+    const one = new FlickerClock(options), many = new FlickerClock(options);
+    one.update(1500);
+    for (let i = 0; i < 1500; i++) many.update(1);
+    for (let i = 0; i < 64; i++) {
+      one.update(1 / 64);
+      many.update(1 / 64);
+      expect(one.brightness).toBeCloseTo(many.brightness, 8);
+    }
+    one.update(Number.MAX_VALUE / 16);
+    expect(one.brightness).toBeGreaterThanOrEqual(1 - options.depth);
+    expect(one.brightness).toBeLessThanOrEqual(1);
   });
 });
 

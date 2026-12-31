@@ -1,6 +1,6 @@
 {
   "name": "light-sprite",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Renderer-independent WebGL light markers with safe wandering, lighting, and automatic model bounds.",
   "type": "module",
   "license": "MIT",

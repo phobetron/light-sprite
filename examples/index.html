@@ -63,7 +63,16 @@
             </div>
             <div class="effect-control">
               <label for="flicker-speed">Flicker speed (changes/s)</label><output id="flicker-speed-value" for="flicker-speed" aria-hidden="true">2/s</output>
-              <input id="flicker-speed" type="range" min="0.25" max="8" step="0.25" value="2" disabled />
+              <input id="flicker-speed" type="range" min="0.25" max="16" step="0.25" value="2" disabled />
+            </div>
+            <label class="light-toggle"><input id="flicker-intervals" type="checkbox" disabled /> Random steady intervals</label>
+            <div class="effect-control">
+              <label for="steady-min">Minimum steady time (s)</label><output id="steady-min-value" for="steady-min" aria-hidden="true">0.4 s</output>
+              <input id="steady-min" type="range" min="0" max="2.95" step="0.05" value="0.4" disabled />
+            </div>
+            <div class="effect-control">
+              <label for="steady-max">Maximum steady time (s)</label><output id="steady-max-value" for="steady-max" aria-hidden="true">1.2 s</output>
+              <input id="steady-max" type="range" min="0.05" max="3" step="0.05" value="1.2" disabled />
             </div>
           </div>
         </details>
