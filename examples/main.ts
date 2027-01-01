@@ -9,7 +9,10 @@ import {
   AMBIENT, LIGHT_INTENSITY, createCylinderGeometry, createFloorGeometry, CYLINDER_CENTERS,
   CYLINDER_COLORS, MARKER_DIAMETER, markerStart, MOVEMENT_BOUNDS,
 } from './scene';
+import { bindThemeToggle } from './ui/theme';
 import './styles.css';
+
+bindThemeToggle(document.querySelector<HTMLButtonElement>('.theme-toggle')!);
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene')!;
 const addButton = document.querySelector<HTMLButtonElement>('#add-sprite')!;

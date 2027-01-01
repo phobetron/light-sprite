@@ -1,0 +1,17 @@
+/* WebGL artwork and the pointer guide stay independent of the page theme. */
+canvas { display: block; width: 100%; height: var(--preview-height, clamp(20rem, 59cqi, 40.625rem)); background: #111722; touch-action: none; cursor: grab; }
+canvas[data-influence] { cursor: crosshair; }
+canvas:active { cursor: grabbing; }
+canvas:focus-visible { outline: 3px solid var(--ring); outline-offset: -3px; }
+
+#pointer-target {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #b4caff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #10141c;
+  pointer-events: none;
+  translate: -50% -50%;
+}
+#pointer-target[data-mode="repel"] { border: 2px dashed #e1c397; }

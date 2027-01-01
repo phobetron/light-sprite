@@ -506,6 +506,8 @@ pnpm dev
 
 Open the URL printed by the dev server. Use **+** and **−** in the scene to add sprites and remove the most recent one. The FPS counter averages animation frames over one second and starts a fresh sample after sprite count or effect changes. It shows **— FPS** while sampling or idle. Remove all sprites to see the cylinders under ambient light alone. Movement, lighting, shadows, glow and flicker apply to the whole group. Resetting the markers returns each to its own starting point. Drag to orbit the scene. You do not need to install browser-test tooling just to run it.
 
+The demo follows your system theme until you choose light or dark mode beside the project title. It saves that choice locally. The WebGL scene keeps the same lighting in both modes.
+
 Open **Pointer influence**, choose **Attract** or **Repel**, and hover over the canvas with movement enabled. The ring marks the point on a camera-facing plane through the centre of the scene. Adjust strength as a percentage and optionally enter a radius in metres. Moving the pointer off the canvas or choosing **Off** clears the influence. Dragging suspends steering while you orbit the camera.
 
 Press and hold **Hold to react** with a mouse or touch, or focus it and hold Space or Enter. Moving sprites speed up and stop scheduling pauses. All sprites flicker more deeply, even if base flicker is off. Release to return to the controls’ settings. Paused movement stays paused. The two transition sliders apply on press and release. Try zero for an immediate response, then compare it with a slower change.
@@ -523,5 +525,7 @@ pnpm benchmark:movement              # Optional CPU movement measurements.
 ```
 
 Use `CHROME_PATH` to select an existing Chrome/Chromium executable for tests. See the [test guide](https://github.com/phobetron/light-sprite/blob/main/tests/README.md) for focused commands and fixture ownership. Authored source, configuration, tests, and fixtures are TypeScript.
+
+The standalone demo keeps its theme, tokens and native controls in `examples/ui/`. The head script in `examples/index.html` sets the initial theme before paint. `examples/styles.css` owns the page layout and `examples/stage.css` owns the canvas and pointer guide. These files are local to the demo and excluded from the library package.
 
 `pnpm build` writes the ESM library and declarations to `dist/`; the demo builds to `demo-dist/`. `pnpm pack` builds and packages the library. Package tests verify packed imports, isolated consumer types, declaration-map sources, and package contents. The working delivery limit is **20 KiB gzip (20,480 bytes)** for each consumer bundle (default controller, triangle movement and full runtime API), enforced by production Rspack builds targeting ES2022 with gzip at level 9. Published TypeScript sources support editor navigation from declaration maps.

@@ -1,16 +1,47 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme-key="light-sprite:theme">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#10141c" />
+    <meta name="theme-color" content="#ffffff" />
+    <script>
+      // Resolve the initial mode before the stylesheet and deferred demo load.
+      {
+        const root = document.documentElement;
+        let dark = matchMedia('(prefers-color-scheme: dark)').matches;
+        try {
+          const saved = localStorage.getItem(root.dataset.themeKey);
+          if (saved === 'dark' || saved === 'light') {
+            root.dataset.theme = saved;
+            dark = saved === 'dark';
+          }
+        } catch { /* Storage is optional. */ }
+        root.classList.toggle('dark', dark);
+      }
+    </script>
     <title>Light Sprite — a point of light</title>
   </head>
   <body>
-    <main>
+    <main class="page">
       <header>
-        <p class="eyebrow">Light Sprite</p>
-        <h1>A point of light.</h1>
+        <div class="project-heading">
+          <h1>
+            <svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 1v3m0 16v3M1 12h3m16 0h3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1m0-15.6-2.1 2.1M6.3 17.7l-2.1 2.1" />
+            </svg>
+            Light Sprite
+          </h1>
+          <div class="project-actions">
+            <a href="https://github.com/phobetron/light-sprite">
+              GitHub
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 17 17 7M7 7h10v10" />
+              </svg>
+            </a>
+            <button type="button" class="button theme-toggle" data-variant="ghost" aria-label="Switch to dark mode" disabled></button>
+          </div>
+        </div>
         <p class="intro">Add or remove sprites to see how their light and shadows overlap on rough gray and glossy red cylinders. The controls below apply to all sprites.</p>
       </header>
       <section class="scene" aria-label="Interactive lighting scene">
@@ -20,14 +51,25 @@
           </canvas>
           <span id="pointer-target" aria-hidden="true" hidden></span>
           <div class="sprite-controls" role="group" aria-label="Sprite count">
-            <button id="remove-sprite" type="button" aria-label="Remove sprite" title="Remove last sprite" disabled>−</button>
+            <button class="button" data-variant="ghost" id="remove-sprite" type="button" aria-label="Remove sprite" title="Remove last sprite" disabled>−</button>
             <output id="sprite-count" aria-live="polite" aria-atomic="true">1 sprite</output>
-            <button id="add-sprite" type="button" aria-label="Add sprite" title="Add sprite" disabled>+</button>
+            <button class="button" data-variant="ghost" id="add-sprite" type="button" aria-label="Add sprite" title="Add sprite" disabled>+</button>
           </div>
           <output id="fps" aria-live="off" title="Average frames per second while movement or flicker is active">— FPS</output>
           <div class="stimulus-controls">
-            <button id="stimulus" type="button" aria-describedby="stimulus-help" disabled>Hold to react</button>
+            <button class="button" data-variant="outline" id="stimulus" type="button" aria-describedby="stimulus-help" disabled>Hold to react</button>
             <span id="stimulus-status" role="status">Stimulus idle</span>
+          </div>
+        </div>
+        <div class="toolbar">
+          <label><input id="marker-light" type="checkbox" checked /> Marker light</label>
+          <label><input id="shadows" type="checkbox" checked /> Shadows</label>
+          <label><input id="glow" type="checkbox" checked /> Glow</label>
+          <label><input id="flicker" type="checkbox" /> Flicker</label>
+          <label><input id="movement" type="checkbox" checked /> Movement</label>
+          <div class="resets">
+            <button class="button" data-variant="outline" id="reset-marker" type="button">Reset marker</button>
+            <button class="button" data-variant="outline" id="reset-view" type="button">Reset view</button>
           </div>
         </div>
         <details class="effect-settings parameter-settings pointer-settings" name="effect-parameters">
@@ -40,7 +82,7 @@
               <label><input type="radio" name="pointer-mode" value="attract" /> Attract</label>
               <label><input type="radio" name="pointer-mode" value="repel" /> Repel</label>
             </fieldset>
-            <div class="effect-control">
+            <div class="range">
               <label for="pointer-strength">Strength (%)</label>
               <output id="pointer-strength-value" for="pointer-strength" aria-hidden="true">100%</output>
               <input id="pointer-strength" type="range" min="1" max="100" step="1" value="100" />
@@ -53,24 +95,15 @@
             </div>
           </fieldset>
         </details>
-        <div class="toolbar">
-          <label class="light-toggle"><input id="marker-light" type="checkbox" checked /> Marker light</label>
-          <label class="light-toggle"><input id="shadows" type="checkbox" checked /> Shadows</label>
-          <label class="light-toggle"><input id="glow" type="checkbox" checked /> Glow</label>
-          <label class="light-toggle"><input id="flicker" type="checkbox" /> Flicker</label>
-          <label class="light-toggle"><input id="movement" type="checkbox" checked /> Movement</label>
-          <button id="reset-marker" type="button">Reset marker</button>
-          <button id="reset-view" type="button">Reset view</button>
-        </div>
         <section class="effect-settings stimulus-settings" aria-label="Stimulus transitions">
           <p id="stimulus-help">Hold with a pointer, Space, or Enter to quicken moving sprites and deepen flicker. Release to restore your settings.</p>
           <div class="effect-grid">
-            <div class="effect-control">
+            <div class="range">
               <label for="movement-transition">Movement transition (s)</label>
               <output id="movement-transition-value" for="movement-transition" aria-hidden="true">0.60 s</output>
               <input id="movement-transition" type="range" min="0" max="3" step="0.05" value="0.6" disabled />
             </div>
-            <div class="effect-control">
+            <div class="range">
               <label for="flicker-transition">Flicker transition (s)</label>
               <output id="flicker-transition-value" for="flicker-transition" aria-hidden="true">0.35 s</output>
               <input id="flicker-transition" type="range" min="0" max="3" step="0.05" value="0.35" disabled />
@@ -80,11 +113,11 @@
         <details class="effect-settings">
           <summary>Effect settings</summary>
           <div class="effect-grid">
-            <div class="effect-control">
+            <div class="range">
               <label for="glow-radius">Glow radius (cm)</label><output id="glow-radius-value" for="glow-radius" aria-hidden="true">25 cm</output>
               <input id="glow-radius" type="range" min="10" max="100" step="5" value="25" />
             </div>
-            <div class="effect-control">
+            <div class="range">
               <label for="glow-intensity">Glow intensity</label><output id="glow-intensity-value" for="glow-intensity" aria-hidden="true">0.6</output>
               <input id="glow-intensity" type="range" min="0" max="2" step="0.1" value="0.6" />
             </div>
