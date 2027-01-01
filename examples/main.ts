@@ -9,10 +9,11 @@ import {
   AMBIENT, LIGHT_INTENSITY, createCylinderGeometry, createFloorGeometry, CYLINDER_CENTERS,
   CYLINDER_COLORS, MARKER_DIAMETER, markerStart, MOVEMENT_BOUNDS,
 } from './scene';
-import { bindThemeToggle } from './ui/theme';
+import { bindUI } from './ui';
+import { clearFieldError, setFieldError } from './ui/fields';
 import './styles.css';
 
-bindThemeToggle(document.querySelector<HTMLButtonElement>('.theme-toggle')!);
+bindUI();
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene')!;
 const addButton = document.querySelector<HTMLButtonElement>('#add-sprite')!;
@@ -29,7 +30,6 @@ const pointerSettings = document.querySelector<HTMLFieldSetElement>('#pointer-se
 const pointerStrength = document.querySelector<HTMLInputElement>('#pointer-strength')!;
 const pointerStrengthValue = document.querySelector<HTMLOutputElement>('#pointer-strength-value')!;
 const pointerRadius = document.querySelector<HTMLInputElement>('#pointer-radius')!;
-const pointerError = document.querySelector<HTMLParagraphElement>('#pointer-error')!;
 const pointerTarget = document.querySelector<HTMLSpanElement>('#pointer-target')!;
 const stimulusButton = document.querySelector<HTMLButtonElement>('#stimulus')!;
 const stimulusStatus = document.querySelector<HTMLSpanElement>('#stimulus-status')!;
@@ -45,7 +45,6 @@ const glowRadius = document.querySelector<HTMLInputElement>('#glow-radius')!;
 const glowIntensity = document.querySelector<HTMLInputElement>('#glow-intensity')!;
 const glowInputs = [glowRadius, glowIntensity];
 const flickerSettings = document.querySelector<HTMLFieldSetElement>('#flicker-settings')!;
-const flickerError = document.querySelector<HTMLParagraphElement>('#flicker-error')!;
 const burstProbability = document.querySelector<HTMLInputElement>('#burst-probability')!;
 const flickerSeed = document.querySelector<HTMLInputElement>('#flicker-seed')!;
 const flickerRanges = [
@@ -58,7 +57,6 @@ const flickerRanges = [
 ];
 let flickerOptions: FlickerOptions = {};
 const movementSettings = document.querySelector<HTMLFieldSetElement>('#movement-settings')!;
-const movementError = document.querySelector<HTMLParagraphElement>('#movement-error')!;
 const stopProbability = document.querySelector<HTMLInputElement>('#movement-probability')!;
 const movementSeed = document.querySelector<HTMLInputElement>('#movement-seed')!;
 const movementRanges = [
@@ -138,7 +136,9 @@ function syncEffectLabels(): void {
   movementSettings.disabled = !movementToggle.checked;
 }
 
-function rangeInput(id: string, scale = 1, precision?: 'positive' | 'seconds') {
+type RangePrecision = 'positive' | 'seconds';
+
+function rangeInput(id: string, scale = 1, precision?: RangePrecision) {
   return {
     min: document.querySelector<HTMLInputElement>(`#${id}-min`)!,
     max: document.querySelector<HTMLInputElement>(`#${id}-max`)!,
@@ -146,26 +146,38 @@ function rangeInput(id: string, scale = 1, precision?: 'positive' | 'seconds') {
   };
 }
 
-function rangeError(settings: HTMLFieldSetElement, ranges: ReturnType<typeof rangeInput>[]): string {
-  const invalid = settings.querySelector<HTMLInputElement>('input:invalid');
-  if (invalid) {
-    const label = invalid.getAttribute('aria-label') ?? invalid.labels?.[0]?.textContent;
-    return `${label}. ${invalid.validationMessage}`;
+function settingsErrors(settings: HTMLFieldSetElement, ranges: ReturnType<typeof rangeInput>[]): Map<HTMLInputElement, string> {
+  const errors = new Map<HTMLInputElement, string>();
+  for (const input of settings.querySelectorAll<HTMLInputElement>('input[type="number"]')) {
+    if (!input.validity.valid) errors.set(input, input.validationMessage);
   }
   for (const { min, max, scale, precision } of ranges) {
-    const label = min.labels?.[0]?.textContent;
-    if (max.value && max.valueAsNumber / scale <= min.valueAsNumber / scale) {
-      return `Enter a larger maximum for ${label}, or leave it blank.`;
+    for (const input of [min, max]) {
+      if (errors.has(input) || !input.value) continue;
+      const value = input.valueAsNumber;
+      const rounded = Math.fround(value);
+      if (precision === 'positive' && (rounded <= 0 || !Number.isFinite(rounded))) {
+        errors.set(input, 'Enter a positive value within the supported range.');
+      }
+      if (precision === 'seconds' && value > 0) {
+        if (!Number.isFinite(rounded)) errors.set(input, 'Enter a shorter time.');
+        else if (rounded === 0) errors.set(input, 'Enter zero or a larger time.');
+      }
     }
-    const bounds = max.value ? [min.valueAsNumber, max.valueAsNumber] : [min.valueAsNumber];
-    if (precision === 'positive' && bounds.some(value => Math.fround(value) <= 0 || !Number.isFinite(Math.fround(value)))) {
-      return `Enter a positive value within the supported range for ${label}.`;
-    }
-    if (precision === 'seconds' && bounds.some(value => value > 0 && (!Number.isFinite(Math.fround(value)) || Math.fround(value) === 0))) {
-      return `Enter a smaller or less precise time for ${label}.`;
+    if (!errors.has(min) && !errors.has(max) && max.value &&
+        max.valueAsNumber / scale <= min.valueAsNumber / scale) {
+      errors.set(max, 'Enter a maximum greater than the minimum, or leave it blank.');
     }
   }
-  return '';
+  return errors;
+}
+
+function showSettingsErrors(settings: HTMLFieldSetElement, errors?: Map<HTMLInputElement, string>): void {
+  for (const input of settings.querySelectorAll<HTMLInputElement>('input[type="number"]')) {
+    const message = errors?.get(input);
+    if (message) setFieldError(input, message);
+    else clearFieldError(input);
+  }
 }
 
 function readRange({ min, max, scale }: ReturnType<typeof rangeInput>): Range {
@@ -173,9 +185,10 @@ function readRange({ min, max, scale }: ReturnType<typeof rangeInput>): Range {
   return max.value ? [minimum, max.valueAsNumber / scale] : minimum;
 }
 
-function readMovementSettings(): DemoMovementOptions | string {
-  const error = rangeError(movementSettings, movementRanges);
-  if (error) return error;
+function readMovementSettings(): DemoMovementOptions | undefined {
+  const errors = settingsErrors(movementSettings, movementRanges);
+  showSettingsErrors(movementSettings, errors);
+  if (errors.size) return;
   const [speed, distance, turnAngle, duration] = movementRanges.map(readRange);
   return {
     speed, distance, turnAngle,
@@ -184,19 +197,22 @@ function readMovementSettings(): DemoMovementOptions | string {
   };
 }
 
-function readFlickerSettings(): string {
-  const error = rangeError(flickerSettings, flickerRanges);
-  if (error) return error;
+function readFlickerSettings(): boolean {
+  const errors = settingsErrors(flickerSettings, flickerRanges);
   const [depth, dimDuration, recoveryDuration, steadyDuration, count, interval] = flickerRanges.map(readRange);
-  if (dimDuration === 0 && recoveryDuration === 0) {
-    return 'Dim and recovery times cannot both be fixed at zero.';
+  const [, dim, recovery] = flickerRanges;
+  if (dimDuration === 0 && recoveryDuration === 0 && !errors.has(dim.max) && !errors.has(recovery.max)) {
+    errors.set(dim.min, 'Enter a positive dim time or set a positive recovery time.');
+    errors.set(recovery.min, 'Enter a positive recovery time or set a positive dim time.');
   }
+  showSettingsErrors(flickerSettings, errors);
+  if (errors.size) return false;
   flickerOptions = {
     depth, dimDuration, recoveryDuration, steadyDuration,
     burst: { probability: burstProbability.valueAsNumber / 100, count, interval },
     ...(flickerSeed.value ? { seed: flickerSeed.valueAsNumber } : {}),
   };
-  return '';
+  return true;
 }
 
 function alertMovement(): DemoMovementOptions {
@@ -221,6 +237,9 @@ function disableControls(disabled: boolean): void {
   if (disabled) {
     glowInputs.forEach(input => { input.disabled = true; });
     flickerSettings.disabled = movementSettings.disabled = true;
+    clearFieldError(pointerRadius);
+    showSettingsErrors(flickerSettings);
+    showSettingsErrors(movementSettings);
   } else { syncCount(); syncEffectLabels(); }
 }
 
@@ -537,29 +556,33 @@ if (!gl) {
   const readInfluenceSettings = () => {
     const mode = pointerSettings.querySelector<HTMLInputElement>('input[name="pointer-mode"]:checked')?.value;
     const radius = pointerRadius.value ? pointerRadius.valueAsNumber : undefined;
-    const invalid = !pointerRadius.validity.valid ||
-      (radius !== undefined && (!Number.isFinite(Math.fround(radius)) || Math.fround(radius) <= 0));
-    pointerError.textContent = invalid ? 'Enter a positive radius or leave it blank.' : '';
-    if (invalid) pointerRadius.setAttribute('aria-invalid', 'true');
-    else pointerRadius.removeAttribute('aria-invalid');
+    const rounded = radius === undefined ? undefined : Math.fround(radius);
+    const error = !pointerRadius.validity.valid ? pointerRadius.validationMessage :
+      rounded !== undefined && (!Number.isFinite(rounded) || rounded <= 0) ?
+        'Enter a positive radius within the supported range, or leave it blank.' : '';
+    if (error) setFieldError(pointerRadius, error);
+    else clearFieldError(pointerRadius);
     pointerStrengthValue.value = `${pointerStrength.value}%`;
-    influenceSettings = invalid || !mode || mode === 'off' ? null : {
-      strength: (mode === 'attract' ? 1 : -1) * pointerStrength.valueAsNumber / 100,
-      ...(radius === undefined ? {} : { radius }),
-    };
-    if (!influenceSettings) clearInfluence();
-    else refreshInfluence();
+    if (!mode || mode === 'off') {
+      influenceSettings = null;
+      clearInfluence();
+    } else if (!error) {
+      influenceSettings = {
+        strength: (mode === 'attract' ? 1 : -1) * pointerStrength.valueAsNumber / 100,
+        ...(radius === undefined ? {} : { radius }),
+      };
+      refreshInfluence();
+    }
   };
   pointerSettings.addEventListener('input', readInfluenceSettings);
   const boot = () => {
     if (suspended || context.isContextLost() || renderer) return;
     try {
       syncEffectLabels();
-      if (flickerToggle.checked) flickerError.textContent = readFlickerSettings();
+      if (flickerToggle.checked) readFlickerSettings();
       if (movementToggle.checked) {
         const options = readMovementSettings();
-        movementError.textContent = typeof options === 'string' ? options : '';
-        if (typeof options !== 'string') movementOptions = options;
+        if (options) movementOptions = options;
       }
       renderer = createRenderer(context);
       status.textContent = '';
@@ -709,18 +732,16 @@ if (!gl) {
   glowInputs.forEach(input => input.addEventListener('input', applyGlow));
   flickerToggle.addEventListener('change', () => {
     flickerSettings.disabled = !flickerToggle.checked;
-    flickerError.textContent = flickerToggle.checked ? readFlickerSettings() : '';
+    if (flickerToggle.checked) readFlickerSettings();
+    else showSettingsErrors(flickerSettings);
     applyFlicker();
   });
   flickerSettings.addEventListener('input', () => {
-    const error = readFlickerSettings();
-    flickerError.textContent = error;
-    if (!error) applyFlicker();
+    if (readFlickerSettings()) applyFlicker();
   });
   const applyMovement = () => {
     const options = readMovementSettings();
-    movementError.textContent = typeof options === 'string' ? options : '';
-    if (typeof options === 'string') return false;
+    if (!options) return false;
     movementOptions = options;
     renderer?.configureMovement(options);
     settingsChanged();
@@ -732,7 +753,7 @@ if (!gl) {
       refreshInfluence();
       if (applyMovement()) return;
     } else {
-      movementError.textContent = '';
+      showSettingsErrors(movementSettings);
       hidePointerTarget();
     }
     renderer?.configureMovement(movementToggle.checked);

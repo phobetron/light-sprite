@@ -74,7 +74,7 @@ test('Light Sprite follows live system changes until a keyboard choice, then sav
   await expectTheme(page, 'light');
 });
 
-test('The scene and its settings fit at 320px in both themes', async ({ demoPage: page }) => {
+test('The scene spans the mobile viewport above inset settings in both themes', async ({ demoPage: page }) => {
   await page.setViewportSize({ width: 320, height: 812 });
   const scene = page.locator('#scene');
   await page.getByText('Pointer influence', { exact: true }).click();
@@ -87,8 +87,11 @@ test('The scene and its settings fit at 320px in both themes', async ({ demoPage
     await expect(settings).toBeVisible();
     const sceneBox = await scene.boundingBox();
     const settingsBox = await settings.boundingBox();
+    expect([sceneBox!.x, sceneBox!.width]).toEqual([0, 320]);
+    await expect(page.locator('.stage-shell')).toHaveCSS('border-radius', '0px');
+    await expect(page.locator('.stage-shell')).toHaveCSS('border-width', '0px');
     expect(sceneBox!.y + sceneBox!.height).toBeLessThanOrEqual(settingsBox!.y);
-    expect(settingsBox!.x).toBeGreaterThanOrEqual(0);
+    expect(settingsBox!.x).toBeGreaterThan(0);
     expect(settingsBox!.x + settingsBox!.width).toBeLessThanOrEqual(320);
     const { scrollWidth, clientWidth } = await page.locator('html').evaluate(root => ({
       scrollWidth: root.scrollWidth,
@@ -104,4 +107,32 @@ test('Sprite and stimulus controls stay separate in a short landscape preview', 
   const count = await page.getByRole('group', { name: 'Sprite count' }).boundingBox();
   const stimulus = await page.getByRole('button', { name: 'Hold to react' }).boundingBox();
   expect(count!.y + count!.height).toBeLessThanOrEqual(stimulus!.y);
+});
+
+test('settings expand below their own headings without moving or resizing the scene', async ({ demoPage: page }) => {
+  const stage = page.locator('#scene');
+  const before = (await stage.boundingBox())!;
+  const pointer = page.getByText('Pointer influence', { exact: true });
+  const start = (await pointer.boundingBox())!;
+  await pointer.click();
+  const settings = page.locator('#pointer-settings');
+  await expect(settings).toBeVisible();
+  const opened = (await settings.boundingBox())!;
+  expect(opened.y).toBeGreaterThanOrEqual(start.y + start.height);
+  expect(opened.x + opened.width).toBeLessThan(before.x);
+  expect(await pointer.boundingBox()).toEqual(start);
+  expect(await stage.boundingBox()).toEqual(before);
+  await pointer.press('ArrowDown');
+  const effects = page.getByText('Effect settings', { exact: true });
+  await expect(effects).toBeFocused();
+  await effects.press('Enter');
+  await expect(page.getByRole('slider', { name: 'Glow intensity' })).toBeVisible();
+  await expect(settings).toBeVisible();
+  await page.getByText('Flicker settings', { exact: true }).click();
+  await page.getByText('Movement settings', { exact: true }).click();
+  await expect(settings).toBeVisible();
+  await expect(page.locator('#flicker-settings')).toBeVisible();
+  await expect(page.locator('#movement-settings')).toBeVisible();
+  const after = (await stage.boundingBox())!;
+  expect([after.x, after.width, after.height]).toEqual([before.x, before.width, before.height]);
 });

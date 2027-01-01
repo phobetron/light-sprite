@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import type { Locator } from 'playwright/test';
 import { expect, test } from '../support/browser-fixture';
 import { readScene, setRange } from '../support/demo';
+
+async function expectFieldError(input: Locator, message: RegExp): Promise<void> {
+  const row = input.page().locator('[data-field-row]').filter({ has: input });
+  const error = row.locator('.field-error').filter({ hasText: message });
+  await expect(error).toBeVisible();
+  await expect(input).toHaveAttribute('aria-invalid', 'true');
+  const id = await error.getAttribute('id');
+  assert.ok(id && (await input.getAttribute('aria-describedby'))?.split(/\s+/).includes(id));
+  await expect(input).toHaveAccessibleDescription(message);
+}
 
 test('Demo illumination and shadow controls change pixels while preserving the marker', async ({ demoPage: page }) => {
   assert.equal(await page.title(), 'Light Sprite — a point of light');
@@ -122,19 +133,22 @@ test('The pointer guide follows mouse hover and clears during orbit, touch, exit
   const target = page.locator('#pointer-target');
   const mode = page.getByRole('radio', { name: 'Attract', exact: true });
   const radius = page.getByLabel('Radius (m)', { exact: true });
-  await mode.check();
   await radius.fill('0');
-  await expect(radius).toHaveAttribute('aria-invalid', 'true');
+  await expectFieldError(radius, /Enter a positive radius/);
   await radius.fill('4');
   await expect(radius).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(radius).toHaveAccessibleDescription('Leave blank for unlimited range.');
+  await mode.check();
   await page.getByLabel('Shadows', { exact: true }).uncheck();
   await page.getByLabel('Movement', { exact: true }).check();
+  await radius.fill('1e40');
+  await expectFieldError(radius, /Enter a positive radius/);
   const box = await canvas.boundingBox();
   assert.ok(box && box.y >= 0 && box.y + box.height < 844);
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
-  await expect(target).toBeVisible();
+  await expect(target, 'An invalid edit preserves the last valid influence').toBeVisible();
   await page.mouse.move(x + 25, y + 15);
   await expect.poll(async () => {
     const position = await target.boundingBox();
@@ -147,6 +161,8 @@ test('The pointer guide follows mouse hover and clears during orbit, touch, exit
   await page.mouse.up();
   await expect(target).toBeVisible();
   await page.mouse.move(1, y);
+  await expect(target, 'The left edge is part of the full-width canvas').toBeVisible();
+  await page.mouse.move(x, box.y + box.height + 5);
   await expect(target).toBeHidden();
 
   const cdp = await page.context().newCDPSession(page);
@@ -343,8 +359,8 @@ test('The scene redraws at a narrow viewport', async ({ demoPage: page }) => {
     await settings.click();
     await page.getByLabel(toggle, { exact: true }).check();
     const seed = page.getByLabel(seedLabel, { exact: true });
-    await seed.scrollIntoViewIfNeeded();
-    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await seed.click();
+    await expect(seed).toBeFocused();
     const preview = await page.locator('#scene').boundingBox();
     const field = await seed.boundingBox();
     assert.ok(preview && field && preview.y >= 0 && preview.y + preview.height < field.y && field.y + field.height <= 844);
@@ -361,26 +377,32 @@ test('Flicker settings accept fixed values, increasing ranges, and an explicit s
   const maximum = page.getByLabel('Steady time (s) maximum', { exact: true });
   const dimMax = page.getByLabel('Dim time (s) maximum', { exact: true });
   const recoveryMax = page.getByLabel('Recovery time (s) maximum', { exact: true });
-  const error = page.locator('#flicker-error');
+  const errors = page.locator('#flicker-settings .field-error');
   assert.ok(await minimum.isDisabled());
   await flicker.check();
   assert.equal(await minimum.inputValue(), '0.8');
   assert.equal(await maximum.inputValue(), '3');
   await maximum.fill('0.8');
-  assert.match(await error.textContent() ?? '', /larger maximum for Steady time/);
+  await expectFieldError(maximum, /maximum greater than the minimum/);
   await maximum.fill('');
   await minimum.fill('0');
-  assert.equal(await error.textContent(), '');
+  await expect(errors).toHaveCount(0);
 
   await dimMax.fill('');
-  await page.getByLabel('Dim time (s) minimum or fixed', { exact: true }).fill('0');
-  assert.equal(await error.textContent(), '');
+  const dim = page.getByLabel('Dim time (s) minimum or fixed', { exact: true });
+  await dim.fill('0');
+  await expect(errors).toHaveCount(0);
   await recoveryMax.fill('');
   const recovery = page.getByLabel('Recovery time (s) minimum or fixed', { exact: true });
   await recovery.fill('0');
-  assert.match(await error.textContent() ?? '', /cannot both be fixed at zero/);
+  await expectFieldError(dim, /Enter a positive dim time or set a positive recovery time/);
+  await expectFieldError(recovery, /Enter a positive recovery time or set a positive dim time/);
   await recovery.fill('0.4');
+  await expect(errors).toHaveCount(0);
 
+  await minimum.fill('1e-50');
+  await expectFieldError(minimum, /Enter zero or a larger time/);
+  await minimum.fill('0');
   await maximum.fill('1');
   await page.getByLabel('Burst chance (%)', { exact: true }).fill('25');
   await page.getByLabel('Dips per burst maximum', { exact: true }).fill('');
@@ -388,12 +410,21 @@ test('Flicker settings accept fixed values, increasing ranges, and an explicit s
   await page.getByLabel('Burst gap (s) maximum', { exact: true }).fill('0.1');
   const seed = page.getByLabel('Seed', { exact: true });
   await seed.fill('0');
-  assert.equal(await error.textContent(), '');
+  await expect(errors).toHaveCount(0);
   await page.getByRole('button', { name: 'Add sprite' }).click();
   assert.equal((await readScene(page)).error, 0);
+  await maximum.fill('0');
+  await expectFieldError(maximum, /maximum greater than the minimum/);
   await flicker.uncheck();
   assert.ok(await minimum.isDisabled() && await seed.isDisabled());
+  await expect(maximum).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(errors).toHaveCount(0);
+  await expect(maximum).toHaveValue('0');
   assert.equal(await seed.inputValue(), '0');
+  await flicker.check();
+  await expectFieldError(maximum, /maximum greater than the minimum/);
+  await maximum.fill('1');
+  await expect(errors).toHaveCount(0);
 });
 
 test('Movement settings accept fixed values, increasing ranges, and an explicit seed', async ({ demoPage: page }) => {
@@ -407,7 +438,7 @@ test('Movement settings accept fixed values, increasing ranges, and an explicit 
   const durationMax = page.getByLabel('Stop duration (s) maximum', { exact: true });
   const chance = page.getByLabel('Stop chance (%)', { exact: true });
   const seed = page.getByLabel('Movement seed', { exact: true });
-  const error = page.locator('#movement-error');
+  const errors = page.locator('#movement-settings .field-error');
 
   assert.ok(await minimum.isDisabled());
   await movement.check();
@@ -421,34 +452,44 @@ test('Movement settings accept fixed values, increasing ranges, and an explicit 
   assert.equal(await seed.inputValue(), '');
 
   await maximum.fill('0.45');
-  assert.match(await error.textContent() ?? '', /larger maximum for Target speed/);
+  await expectFieldError(maximum, /maximum greater than the minimum/);
   await maximum.fill('');
+  await expect(maximum).not.toHaveAttribute('aria-invalid', 'true');
   await minimum.fill('0');
-  assert.match(await error.textContent() ?? '', /positive value.*Target speed/);
+  await expectFieldError(minimum, /positive value within the supported range/);
   await minimum.fill('1');
   await distance.fill('0');
-  assert.match(await error.textContent() ?? '', /Destination spacing/);
+  await expectFieldError(distance, /.+/);
   await distance.fill('1.2');
   await angle.fill('181');
-  assert.match(await error.textContent() ?? '', /Turn angle/);
-  await angle.fill('180');
+  await expectFieldError(angle, /.+/);
   await durationMax.fill('');
   await durationMin.fill('0');
   await chance.fill('100');
   await seed.fill('4294967296');
-  assert.match(await error.textContent() ?? '', /Movement seed/);
+  await expectFieldError(seed, /4294967295/);
+  await expectFieldError(angle, /.+/);
+  await angle.fill('180');
+  await expect(angle).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(errors).toHaveCount(1);
   await seed.fill('0');
-  assert.equal(await error.textContent(), '');
+  await expect(seed).toHaveAccessibleDescription('Blank keeps existing seeds and gives new sprites random seeds.');
+  await expect(errors).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Add sprite' }).click();
   assert.equal((await readScene(page)).error, 0);
+  await minimum.fill('');
+  await expectFieldError(minimum, /.+/);
   await movement.uncheck();
   assert.ok(await minimum.isDisabled() && await seed.isDisabled());
+  await expect(minimum).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(errors).toHaveCount(0);
   assert.equal(await seed.inputValue(), '0');
   await movement.check();
-  assert.equal(await minimum.inputValue(), '1');
+  await expectFieldError(minimum, /.+/);
+  await minimum.fill('1');
   assert.equal(await maximum.inputValue(), '');
-  assert.equal(await error.textContent(), '');
+  await expect(errors).toHaveCount(0);
 });
 
 test('Adding and removing sprites changes the lit scene and supports an empty group', async ({ demoPage: page }) => {

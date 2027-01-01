@@ -17,6 +17,7 @@
           }
         } catch { /* Storage is optional. */ }
         root.classList.toggle('dark', dark);
+        document.querySelector('meta[name="theme-color"]').content = dark ? '#0a0a0a' : '#ffffff';
       }
     </script>
     <title>Light Sprite — a point of light</title>
@@ -44,149 +45,192 @@
         </div>
         <p class="intro">Add or remove sprites to see how their light and shadows overlap on rough gray and glossy red cylinders. The controls below apply to all sprites.</p>
       </header>
-      <section class="scene" aria-label="Interactive lighting scene">
-        <div class="viewport">
-          <canvas id="scene" width="1000" height="650" tabindex="0" aria-label="Orbit view of two cylinders and light sprites" aria-describedby="instructions">
-            Your browser needs canvas and WebGL2 support to display this scene.
-          </canvas>
-          <span id="pointer-target" aria-hidden="true" hidden></span>
-          <div class="sprite-controls" role="group" aria-label="Sprite count">
-            <button class="button" data-variant="ghost" id="remove-sprite" type="button" aria-label="Remove sprite" title="Remove last sprite" disabled>−</button>
-            <output id="sprite-count" aria-live="polite" aria-atomic="true">1 sprite</output>
-            <button class="button" data-variant="ghost" id="add-sprite" type="button" aria-label="Add sprite" title="Add sprite" disabled>+</button>
+      <section class="demo-layout" aria-label="Interactive lighting scene">
+        <div class="preview">
+          <div class="stage-shell">
+            <canvas id="scene" width="1000" height="650" tabindex="0" aria-label="Orbit view of two cylinders and light sprites" aria-describedby="instructions">
+              Your browser needs canvas and WebGL2 support to display this scene.
+            </canvas>
+            <span id="pointer-target" aria-hidden="true" hidden></span>
+            <div class="button-group sprite-controls" role="group" aria-label="Sprite count">
+              <button class="button" data-variant="outline" id="remove-sprite" type="button" aria-label="Remove sprite" title="Remove last sprite" disabled>−</button>
+              <output id="sprite-count" aria-live="polite" aria-atomic="true">1 sprite</output>
+              <button class="button" data-variant="outline" id="add-sprite" type="button" aria-label="Add sprite" title="Add sprite" disabled>+</button>
+            </div>
+            <output id="fps" aria-live="off" title="Average frames per second while movement or flicker is active">— FPS</output>
+            <div class="stimulus-controls">
+              <button class="button" data-variant="outline" id="stimulus" type="button" aria-describedby="stimulus-help" disabled>Hold to react</button>
+              <span id="stimulus-status" role="status">Stimulus idle</span>
+            </div>
           </div>
-          <output id="fps" aria-live="off" title="Average frames per second while movement or flicker is active">— FPS</output>
-          <div class="stimulus-controls">
-            <button class="button" data-variant="outline" id="stimulus" type="button" aria-describedby="stimulus-help" disabled>Hold to react</button>
-            <span id="stimulus-status" role="status">Stimulus idle</span>
+          <div class="preview-controls">
+            <div class="actions" role="group" aria-label="Reset controls">
+              <button class="button" data-variant="outline" id="reset-marker" type="button">Reset marker</button>
+              <button class="button" data-variant="outline" id="reset-view" type="button">Reset view</button>
+            </div>
+            <div class="caption">
+              <p id="instructions">Drag to orbit. On a keyboard, focus the scene and use the arrow keys.</p>
+              <p>4 m cylinders · 1 m gap · 10 cm marker · 16 × 5 × 16 m movement area</p>
+            </div>
+            <p id="status" role="status" aria-live="polite">Loading scene…</p>
           </div>
         </div>
-        <div class="toolbar">
-          <label><input id="marker-light" type="checkbox" checked /> Marker light</label>
-          <label><input id="shadows" type="checkbox" checked /> Shadows</label>
-          <label><input id="glow" type="checkbox" checked /> Glow</label>
-          <label><input id="flicker" type="checkbox" /> Flicker</label>
-          <label><input id="movement" type="checkbox" checked /> Movement</label>
-          <div class="resets">
-            <button class="button" data-variant="outline" id="reset-marker" type="button">Reset marker</button>
-            <button class="button" data-variant="outline" id="reset-view" type="button">Reset view</button>
-          </div>
-        </div>
-        <details class="effect-settings parameter-settings pointer-settings" name="effect-parameters">
-          <summary>Pointer influence</summary>
-          <fieldset id="pointer-settings" aria-label="Pointer influence settings" aria-describedby="pointer-help" disabled>
-            <p id="pointer-help">Hover over the scene with a mouse to steer moving sprites. The target lies on a plane facing the camera through the center of the scene. Drag to orbit.</p>
-            <fieldset class="pointer-modes">
-              <legend>Pointer mode</legend>
-              <label><input id="pointer-off" type="radio" name="pointer-mode" value="off" checked /> Off</label>
-              <label><input type="radio" name="pointer-mode" value="attract" /> Attract</label>
-              <label><input type="radio" name="pointer-mode" value="repel" /> Repel</label>
+        <section class="settings" aria-label="Scene configuration">
+          <details open>
+            <summary id="scene-heading">Scene controls</summary>
+            <fieldset aria-labelledby="scene-heading">
+              <div class="effects">
+                <label><input id="marker-light" type="checkbox" checked /> Marker light</label>
+                <label><input id="shadows" type="checkbox" checked /> Shadows</label>
+                <label><input id="glow" type="checkbox" checked /> Glow</label>
+                <label><input id="flicker" type="checkbox" /> Flicker</label>
+                <label><input id="movement" type="checkbox" checked /> Movement</label>
+              </div>
             </fieldset>
-            <div class="range">
-              <label for="pointer-strength">Strength (%)</label>
-              <output id="pointer-strength-value" for="pointer-strength" aria-hidden="true">100%</output>
-              <input id="pointer-strength" type="range" min="1" max="100" step="1" value="100" />
-            </div>
-            <div class="pointer-radius">
-              <label for="pointer-radius">Radius (m)</label>
-              <input id="pointer-radius" type="number" min="0" step="any" placeholder="Unlimited" aria-describedby="pointer-radius-help pointer-error" />
-              <p id="pointer-radius-help">Leave blank for unlimited range.</p>
-              <p id="pointer-error" class="parameter-error" role="status"></p>
-            </div>
-          </fieldset>
-        </details>
-        <section class="effect-settings stimulus-settings" aria-label="Stimulus transitions">
-          <p id="stimulus-help">Hold with a pointer, Space, or Enter to quicken moving sprites and deepen flicker. Release to restore your settings.</p>
-          <div class="effect-grid">
-            <div class="range">
-              <label for="movement-transition">Movement transition (s)</label>
-              <output id="movement-transition-value" for="movement-transition" aria-hidden="true">0.60 s</output>
-              <input id="movement-transition" type="range" min="0" max="3" step="0.05" value="0.6" disabled />
-            </div>
-            <div class="range">
-              <label for="flicker-transition">Flicker transition (s)</label>
-              <output id="flicker-transition-value" for="flicker-transition" aria-hidden="true">0.35 s</output>
-              <input id="flicker-transition" type="range" min="0" max="3" step="0.05" value="0.35" disabled />
-            </div>
-          </div>
+          </details>
+          <details open>
+            <summary id="stimulus-transitions-heading">Stimulus transitions</summary>
+            <fieldset aria-labelledby="stimulus-transitions-heading">
+              <p class="control-note" id="stimulus-help">Hold with a pointer, Space, or Enter to quicken moving sprites and deepen flicker. Release to restore your settings.</p>
+              <div class="range">
+                <label for="movement-transition">Movement transition (s)</label>
+                <output id="movement-transition-value" for="movement-transition" aria-hidden="true">0.60 s</output>
+                <input id="movement-transition" type="range" min="0" max="3" step="0.05" value="0.6" disabled />
+              </div>
+              <div class="range">
+                <label for="flicker-transition">Flicker transition (s)</label>
+                <output id="flicker-transition-value" for="flicker-transition" aria-hidden="true">0.35 s</output>
+                <input id="flicker-transition" type="range" min="0" max="3" step="0.05" value="0.35" disabled />
+              </div>
+            </fieldset>
+          </details>
+          <details>
+            <summary id="pointer-influence-heading">Pointer influence</summary>
+            <fieldset id="pointer-settings" aria-label="Pointer influence settings" aria-describedby="pointer-help" disabled>
+              <p class="control-note" id="pointer-help">Hover over the scene with a mouse to steer moving sprites. The target lies on a plane facing the camera through the center of the scene. Drag to orbit.</p>
+              <fieldset class="choices">
+                <legend>Pointer mode</legend>
+                <label><input id="pointer-off" type="radio" name="pointer-mode" value="off" checked /> Off</label>
+                <label><input type="radio" name="pointer-mode" value="attract" /> Attract</label>
+                <label><input type="radio" name="pointer-mode" value="repel" /> Repel</label>
+              </fieldset>
+              <div class="range">
+                <label for="pointer-strength">Strength (%)</label>
+                <output id="pointer-strength-value" for="pointer-strength" aria-hidden="true">100%</output>
+                <input id="pointer-strength" type="range" min="1" max="100" step="1" value="100" />
+              </div>
+              <div class="pointer-radius" data-field-row>
+                <label for="pointer-radius">Radius (m)</label>
+                <input id="pointer-radius" type="number" min="0" step="any" placeholder="Unlimited" aria-describedby="pointer-radius-help" />
+                <p class="control-note" id="pointer-radius-help">Leave blank for unlimited range.</p>
+              </div>
+            </fieldset>
+          </details>
+          <details>
+            <summary id="effect-settings-heading">Effect settings</summary>
+            <fieldset aria-labelledby="effect-settings-heading">
+              <div class="range">
+                <label for="glow-radius">Glow radius (cm)</label><output id="glow-radius-value" for="glow-radius" aria-hidden="true">25 cm</output>
+                <input id="glow-radius" type="range" min="10" max="100" step="5" value="25" />
+              </div>
+              <div class="range">
+                <label for="glow-intensity">Glow intensity</label><output id="glow-intensity-value" for="glow-intensity" aria-hidden="true">0.6</output>
+                <input id="glow-intensity" type="range" min="0" max="2" step="0.1" value="0.6" />
+              </div>
+            </fieldset>
+          </details>
+          <details>
+            <summary>Flicker settings</summary>
+            <fieldset id="flicker-settings" class="parameter-grid" aria-label="Flicker parameters" aria-describedby="flicker-range-help" disabled>
+              <p class="control-note enable-note">Enable Flicker in Scene controls to edit these settings.</p>
+              <p class="control-note" id="flicker-range-help">Leave Max blank for a fixed value. Enter a larger Max to randomize.</p>
+              <div class="parameter-columns" aria-hidden="true">
+                <span>Min or fixed</span>
+                <span>Max</span>
+              </div>
+              <div data-field-row>
+                <label for="flicker-depth-min">Depth (%)</label>
+                <input id="flicker-depth-min" aria-label="Depth (%) minimum or fixed" type="number" min="0" max="100" step="any" value="20" required />
+                <input id="flicker-depth-max" aria-label="Depth (%) maximum" type="number" min="0" max="100" step="any" value="50" />
+              </div>
+              <div data-field-row>
+                <label for="flicker-dim-min">Dim time (s)</label>
+                <input id="flicker-dim-min" aria-label="Dim time (s) minimum or fixed" type="number" min="0" step="any" value="0.035" required />
+                <input id="flicker-dim-max" aria-label="Dim time (s) maximum" type="number" min="0" step="any" value="0.075" />
+              </div>
+              <div data-field-row>
+                <label for="flicker-recovery-min">Recovery time (s)</label>
+                <input id="flicker-recovery-min" aria-label="Recovery time (s) minimum or fixed" type="number" min="0" step="any" value="0.07" required />
+                <input id="flicker-recovery-max" aria-label="Recovery time (s) maximum" type="number" min="0" step="any" value="0.15" />
+              </div>
+              <div data-field-row>
+                <label for="flicker-steady-min">Steady time (s)</label>
+                <input id="flicker-steady-min" aria-label="Steady time (s) minimum or fixed" type="number" min="0" step="any" value="0.8" required />
+                <input id="flicker-steady-max" aria-label="Steady time (s) maximum" type="number" min="0" step="any" value="3" />
+              </div>
+              <div data-field-row>
+                <label for="burst-count-min">Dips per burst</label>
+                <input id="burst-count-min" aria-label="Dips per burst minimum or fixed" type="number" min="2" max="65535" step="1" value="2" required />
+                <input id="burst-count-max" aria-label="Dips per burst maximum" type="number" min="2" max="65535" step="1" value="5" />
+              </div>
+              <div data-field-row>
+                <label for="burst-interval-min">Burst gap (s)</label>
+                <input id="burst-interval-min" aria-label="Burst gap (s) minimum or fixed" type="number" min="0" step="any" value="0.02" required />
+                <input id="burst-interval-max" aria-label="Burst gap (s) maximum" type="number" min="0" step="any" value="0.09" />
+              </div>
+              <div data-field-row>
+                <label for="burst-probability">Burst chance (%)</label>
+                <input class="parameter-single" id="burst-probability" type="number" min="0" max="100" step="any" value="15" required />
+              </div>
+              <div data-field-row>
+                <label for="flicker-seed">Seed</label>
+                <input class="parameter-single" id="flicker-seed" type="number" min="0" max="4294967295" step="1" aria-describedby="flicker-seed-help" />
+              </div>
+              <p class="control-note" id="flicker-seed-help">Blank keeps existing seeds and gives new sprites random seeds.</p>
+            </fieldset>
+          </details>
+          <details>
+            <summary>Movement settings</summary>
+            <fieldset id="movement-settings" class="parameter-grid" aria-label="Movement parameters" aria-describedby="movement-range-help">
+              <p class="control-note enable-note">Enable Movement in Scene controls to edit these settings.</p>
+              <p class="control-note" id="movement-range-help">Leave Max blank for a fixed value. Enter a larger Max to randomize. Reset the marker to try edits immediately.</p>
+              <div class="parameter-columns" aria-hidden="true">
+                <span>Min or fixed</span>
+                <span>Max</span>
+              </div>
+              <div data-field-row>
+                <label for="movement-speed-min">Target speed (m/s)</label>
+                <input id="movement-speed-min" aria-label="Target speed (m/s) minimum or fixed" type="number" min="0" step="any" value="0.45" required />
+                <input id="movement-speed-max" aria-label="Target speed (m/s) maximum" type="number" min="0" step="any" value="0.8" />
+              </div>
+              <div data-field-row>
+                <label for="movement-distance-min">Destination spacing (m)</label>
+                <input id="movement-distance-min" aria-label="Destination spacing (m) minimum or fixed" type="number" min="0.00001" step="any" value="0.8" required />
+                <input id="movement-distance-max" aria-label="Destination spacing (m) maximum" type="number" min="0.00001" step="any" value="2" />
+              </div>
+              <div data-field-row>
+                <label for="movement-angle-min">Turn angle (°)</label>
+                <input id="movement-angle-min" aria-label="Turn angle (°) minimum or fixed" type="number" min="0" max="180" step="any" value="20" required />
+                <input id="movement-angle-max" aria-label="Turn angle (°) maximum" type="number" min="0" max="180" step="any" value="110" />
+              </div>
+              <div data-field-row>
+                <label for="movement-duration-min">Stop duration (s)</label>
+                <input id="movement-duration-min" aria-label="Stop duration (s) minimum or fixed" type="number" min="0" step="any" value="0.2" required />
+                <input id="movement-duration-max" aria-label="Stop duration (s) maximum" type="number" min="0" step="any" value="0.8" />
+              </div>
+              <div data-field-row>
+                <label for="movement-probability">Stop chance (%)</label>
+                <input id="movement-probability" class="parameter-single" type="number" min="0" max="100" step="any" value="25" required />
+              </div>
+              <div data-field-row>
+                <label for="movement-seed">Movement seed</label>
+                <input id="movement-seed" class="parameter-single" type="number" min="0" max="4294967295" step="1" aria-describedby="movement-seed-help" />
+              </div>
+              <p class="control-note" id="movement-seed-help">Blank keeps existing seeds and gives new sprites random seeds.</p>
+            </fieldset>
+          </details>
         </section>
-        <details class="effect-settings">
-          <summary>Effect settings</summary>
-          <div class="effect-grid">
-            <div class="range">
-              <label for="glow-radius">Glow radius (cm)</label><output id="glow-radius-value" for="glow-radius" aria-hidden="true">25 cm</output>
-              <input id="glow-radius" type="range" min="10" max="100" step="5" value="25" />
-            </div>
-            <div class="range">
-              <label for="glow-intensity">Glow intensity</label><output id="glow-intensity-value" for="glow-intensity" aria-hidden="true">0.6</output>
-              <input id="glow-intensity" type="range" min="0" max="2" step="0.1" value="0.6" />
-            </div>
-          </div>
-        </details>
-        <details class="effect-settings parameter-settings" name="effect-parameters">
-          <summary>Flicker settings</summary>
-          <fieldset id="flicker-settings" class="parameter-grid" aria-label="Flicker parameters" aria-describedby="flicker-range-help" disabled>
-            <p id="flicker-range-help">Leave Max blank for a fixed value. Enter a larger Max to randomize.</p>
-            <span class="parameter-column" aria-hidden="true">Min or fixed</span>
-            <span aria-hidden="true">Max</span>
-            <label for="flicker-depth-min">Depth (%)</label>
-            <input id="flicker-depth-min" aria-label="Depth (%) minimum or fixed" type="number" min="0" max="100" step="any" value="20" required />
-            <input id="flicker-depth-max" aria-label="Depth (%) maximum" type="number" min="0" max="100" step="any" value="50" />
-            <label for="flicker-dim-min">Dim time (s)</label>
-            <input id="flicker-dim-min" aria-label="Dim time (s) minimum or fixed" type="number" min="0" step="any" value="0.035" required />
-            <input id="flicker-dim-max" aria-label="Dim time (s) maximum" type="number" min="0" step="any" value="0.075" />
-            <label for="flicker-recovery-min">Recovery time (s)</label>
-            <input id="flicker-recovery-min" aria-label="Recovery time (s) minimum or fixed" type="number" min="0" step="any" value="0.07" required />
-            <input id="flicker-recovery-max" aria-label="Recovery time (s) maximum" type="number" min="0" step="any" value="0.15" />
-            <label for="flicker-steady-min">Steady time (s)</label>
-            <input id="flicker-steady-min" aria-label="Steady time (s) minimum or fixed" type="number" min="0" step="any" value="0.8" required />
-            <input id="flicker-steady-max" aria-label="Steady time (s) maximum" type="number" min="0" step="any" value="3" />
-            <label for="burst-count-min">Dips per burst</label>
-            <input id="burst-count-min" aria-label="Dips per burst minimum or fixed" type="number" min="2" max="65535" step="1" value="2" required />
-            <input id="burst-count-max" aria-label="Dips per burst maximum" type="number" min="2" max="65535" step="1" value="5" />
-            <label for="burst-interval-min">Burst gap (s)</label>
-            <input id="burst-interval-min" aria-label="Burst gap (s) minimum or fixed" type="number" min="0" step="any" value="0.02" required />
-            <input id="burst-interval-max" aria-label="Burst gap (s) maximum" type="number" min="0" step="any" value="0.09" />
-            <label for="burst-probability">Burst chance (%)</label>
-            <input class="parameter-single" id="burst-probability" type="number" min="0" max="100" step="any" value="15" required />
-            <label for="flicker-seed">Seed</label>
-            <input class="parameter-single" id="flicker-seed" type="number" min="0" max="4294967295" step="1" aria-describedby="flicker-seed-help" />
-            <p id="flicker-seed-help">Blank keeps existing seeds and gives new sprites random seeds.</p>
-            <p id="flicker-error" class="parameter-error" role="status"></p>
-          </fieldset>
-        </details>
-        <details class="effect-settings parameter-settings" name="effect-parameters">
-          <summary>Movement settings</summary>
-          <fieldset id="movement-settings" class="parameter-grid" aria-label="Movement parameters" aria-describedby="movement-range-help">
-            <p id="movement-range-help">Leave Max blank for a fixed value. Enter a larger Max to randomize. Reset the marker to try edits immediately.</p>
-            <span class="parameter-column" aria-hidden="true">Min or fixed</span>
-            <span aria-hidden="true">Max</span>
-            <label for="movement-speed-min">Target speed (m/s)</label>
-            <input id="movement-speed-min" aria-label="Target speed (m/s) minimum or fixed" type="number" min="0" step="any" value="0.45" required />
-            <input id="movement-speed-max" aria-label="Target speed (m/s) maximum" type="number" min="0" step="any" value="0.8" />
-            <label for="movement-distance-min">Destination spacing (m)</label>
-            <input id="movement-distance-min" aria-label="Destination spacing (m) minimum or fixed" type="number" min="0.00001" step="any" value="0.8" required />
-            <input id="movement-distance-max" aria-label="Destination spacing (m) maximum" type="number" min="0.00001" step="any" value="2" />
-            <label for="movement-angle-min">Turn angle (°)</label>
-            <input id="movement-angle-min" aria-label="Turn angle (°) minimum or fixed" type="number" min="0" max="180" step="any" value="20" required />
-            <input id="movement-angle-max" aria-label="Turn angle (°) maximum" type="number" min="0" max="180" step="any" value="110" />
-            <label for="movement-duration-min">Stop duration (s)</label>
-            <input id="movement-duration-min" aria-label="Stop duration (s) minimum or fixed" type="number" min="0" step="any" value="0.2" required />
-            <input id="movement-duration-max" aria-label="Stop duration (s) maximum" type="number" min="0" step="any" value="0.8" />
-            <label for="movement-probability">Stop chance (%)</label>
-            <input id="movement-probability" class="parameter-single" type="number" min="0" max="100" step="any" value="25" required />
-            <label for="movement-seed">Movement seed</label>
-            <input id="movement-seed" class="parameter-single" type="number" min="0" max="4294967295" step="1" aria-describedby="movement-seed-help" />
-            <p id="movement-seed-help">Blank keeps existing seeds and gives new sprites random seeds.</p>
-            <p id="movement-error" class="parameter-error" role="status"></p>
-          </fieldset>
-        </details>
       </section>
-      <div class="caption">
-        <p id="instructions">Drag to orbit. On a keyboard, focus the scene and use the arrow keys.</p>
-        <p>4 m cylinders · 1 m gap · 10 cm marker · 16 × 5 × 16 m movement area</p>
-      </div>
-      <p id="status" role="status" aria-live="polite">Loading scene…</p>
     </main>
   </body>
 </html>

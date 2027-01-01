@@ -512,7 +512,7 @@ Open **Pointer influence**, choose **Attract** or **Repel**, and hover over the 
 
 Press and hold **Hold to react** with a mouse or touch, or focus it and hold Space or Enter. Moving sprites speed up and stop scheduling pauses. All sprites flicker more deeply, even if base flicker is off. Release to return to the controls’ settings. Paused movement stays paused. The two transition sliders apply on press and release. Try zero for an immediate response, then compare it with a slower change.
 
-Open **Movement settings** or **Flicker settings** and enable the corresponding checkbox. Enter a single value under **Min or fixed** and leave **Max** empty for a constant. Enter a larger maximum to randomize that setting. Depth, stop chance and burst chance appear as percentages in the demo. Invalid entries leave the last valid settings active.
+Enable **Movement** or **Flicker** under **Scene controls**, then expand **Movement settings** or **Flicker settings**. Each section opens in place and stays open while you adjust other settings. Enter a single value under **Min or fixed** and leave **Max** empty for a constant. Enter a larger maximum to randomize that setting. Depth, stop chance and burst chance appear as percentages in the demo. Invalid entries leave the last valid settings active.
 
 Movement edits apply to subsequent destinations. Use **Reset marker** to try new settings from the starting point immediately. Set a seed and reset to replay a path. Clearing the seed preserves existing seeds and lets new sprites pick their own.
 
@@ -526,6 +526,6 @@ pnpm benchmark:movement              # Optional CPU movement measurements.
 
 Use `CHROME_PATH` to select an existing Chrome/Chromium executable for tests. See the [test guide](https://github.com/phobetron/light-sprite/blob/main/tests/README.md) for focused commands and fixture ownership. Authored source, configuration, tests, and fixtures are TypeScript.
 
-The standalone demo keeps its theme, tokens and native controls in `examples/ui/`. The head script in `examples/index.html` sets the initial theme before paint. `examples/styles.css` owns the page layout and `examples/stage.css` owns the canvas and pointer guide. These files are local to the demo and excluded from the library package.
+The standalone demo keeps its theme, native controls, field validation and responsive layout in `examples/ui/`. Keep these portable files identical to the Oscillate Wildly playground when updating either demo. The head script in `examples/index.html` sets the initial theme before paint. `examples/styles.css` owns the page layout and `examples/stage.css` owns the canvas and pointer guide. These files are local to the demo and excluded from the library package.
 
 `pnpm build` writes the ESM library and declarations to `dist/`; the demo builds to `demo-dist/`. `pnpm pack` builds and packages the library. Package tests verify packed imports, isolated consumer types, declaration-map sources, and package contents. The working delivery limit is **20 KiB gzip (20,480 bytes)** for each consumer bundle (default controller, triangle movement and full runtime API), enforced by production Rspack builds targeting ES2022 with gzip at level 9. Published TypeScript sources support editor navigation from declaration maps.

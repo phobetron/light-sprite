@@ -1,5 +1,5 @@
 /* WebGL artwork and the pointer guide stay independent of the page theme. */
-canvas { display: block; width: 100%; height: var(--preview-height, clamp(20rem, 59cqi, 40.625rem)); background: #111722; touch-action: none; cursor: grab; }
+canvas { display: block; width: 100%; height: 100%; background: #111722; touch-action: none; cursor: grab; }
 canvas[data-influence] { cursor: crosshair; }
 canvas:active { cursor: grabbing; }
 canvas:focus-visible { outline: 3px solid var(--ring); outline-offset: -3px; }
