@@ -14,5 +14,4 @@ export default defineConfig({
       args: ['--enable-unsafe-swiftshader'],
     },
   },
-  outputDir: 'build/browser-results',
 });

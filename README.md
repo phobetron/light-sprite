@@ -4,6 +4,8 @@ Light markers and point-light shading for WebGL 2, with optional shadows, seeded
 
 The library draws the marker. To illuminate your models, include its lighting helpers in your surface shaders. Register model geometry when you need automatic bounds, movement obstacles, or shadow casters. One world unit represents one metre by convention.
 
+[Open the interactive demo](https://phobetron.github.io/light-sprite/)
+
 ## Install
 
 ```sh
@@ -55,7 +57,7 @@ sprite.render({ viewProjection });
 
 You should see a white sphere in the centre of a dark canvas. This static example needs one draw. Redraw after changing the marker or camera; after resizing the canvas, update the viewport and projection too. Movement and flicker need explicit time updates, as shown below.
 
-The [runnable demo](https://github.com/phobetron/light-sprite/tree/main/examples) includes model uploads, surface shaders, a camera, animation, controls, and context recovery. See [examples/main.ts](https://github.com/phobetron/light-sprite/blob/main/examples/main.ts) for the complete host integration, or [run it locally](#run-the-demo-and-develop).
+The [demo source](https://github.com/phobetron/light-sprite/tree/main/examples) includes model uploads, surface shaders, a camera, animation, controls, and context recovery. See [examples/main.ts](https://github.com/phobetron/light-sprite/blob/main/examples/main.ts) for the complete host integration, or [run it locally](#run-the-demo-and-develop).
 
 ## Light your scene
 
@@ -528,4 +530,6 @@ Use `CHROME_PATH` to select an existing Chrome/Chromium executable for tests. Se
 
 The standalone demo keeps its theme, native controls, field validation and responsive layout in `examples/ui/`. Keep these portable files identical to the Oscillate Wildly playground when updating either demo. The head script in `examples/index.html` sets the initial theme before paint. `examples/styles.css` owns the page layout and `examples/stage.css` owns the canvas and pointer guide. These files are local to the demo and excluded from the library package.
 
-`pnpm build` writes the ESM library and declarations to `dist/`; the demo builds to `demo-dist/`. `pnpm pack` builds and packages the library. Package tests verify packed imports, isolated consumer types, declaration-map sources, and package contents. The working delivery limit is **20 KiB gzip (20,480 bytes)** for each consumer bundle (default controller, triangle movement and full runtime API), enforced by production Rspack builds targeting ES2022 with gzip at level 9. Published TypeScript sources support editor navigation from declaration maps.
+Run `pnpm build:demo` to generate the demo in `build/` and `pnpm preview` to serve it locally. GitHub Actions deploys only `build/` from `main` on push or manual dispatch. Relative assets work under `/light-sprite/`. Keep Playwright output in `test-results/` and temporary files in `tmp/`.
+
+`pnpm build` writes the ESM library and declarations to `dist/`. `pnpm pack` builds and packages the library. Package tests verify packed imports, isolated consumer types, declaration-map sources, and package contents. The working delivery limit is **20 KiB gzip (20,480 bytes)** for each consumer bundle (default controller, triangle movement and full runtime API), enforced by production Rspack builds targeting ES2022 with gzip at level 9. Published TypeScript sources support editor navigation from declaration maps.

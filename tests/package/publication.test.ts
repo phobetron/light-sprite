@@ -44,7 +44,7 @@ describe('published package', () => {
       assert.ok(artifact.files.has(target.replace(/^\.\//, '')), `Missing package file: ${target}`);
     }
     for (const file of artifact.files) {
-      assert.ok(!/^(?:tests|examples|node_modules|build|demo-dist)\//.test(file), `Development artifact packaged: ${file}`);
+      assert.ok(!/^(?:tests|examples|node_modules|build|test-results|tmp)\//.test(file), `Development artifact packaged: ${file}`);
     }
   });
 

@@ -5,7 +5,12 @@ import { ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 
 // Only test-authored browser modules may be transformed and served.
 const supportModules = new Set(['gpu', 'library', 'demo', 'shadows', 'materials', 'movement', 'effects']);
-const mimeTypes: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const mimeTypes: Record<string, string> = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+};
 export async function startBrowserServer() {
   const server = createServer(async (request, response) => {
     try {
@@ -23,9 +28,11 @@ export async function startBrowserServer() {
         return;
       }
       const library = pathname.startsWith('/lib/');
-      const root = resolve(library ? 'dist' : 'demo-dist');
-      const relative = library ? pathname.slice(5) : pathname === '/' ? 'index.html' : pathname.slice(1);
-      const file = resolve(root, relative);
+      const root = resolve(library ? 'dist' : 'build');
+      const demoMount = '/light-sprite/';
+      const mount = library ? '/lib/' : pathname.startsWith(demoMount) ? demoMount : '/';
+      const relative = pathname.slice(mount.length);
+      const file = resolve(root, library ? relative : relative || 'index.html');
       if (!file.startsWith(`${root}${sep}`)) { response.writeHead(403).end(); return; }
       const body = await readFile(file);
       response.writeHead(200, { 'Content-Type': mimeTypes[extname(file)] ?? 'application/octet-stream' }).end(body);
